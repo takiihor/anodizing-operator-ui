@@ -8,8 +8,9 @@ import RunBar from './RunBar.vue'
 import SettingsPage from './SettingsPage.vue'
 import TankPanel from './TankPanel.vue'
 import TrackMap from './TrackMap.vue'
-import { emptyTracking, updateTracking } from './agvTravel'
+import { emptyTracking, movingDestination, updateTracking } from './agvTravel'
 import type { AgvTracking } from './agvTravel'
+import { useAgvFeedback } from './useAgvFeedback'
 import { navigate, page, TITLES } from './router'
 import type { AgvStatus, Command, GatewayAgvStatus, JobGatewayStatus, LineStatus, Mode, Page, RecipeLibrary } from './types'
 
@@ -21,9 +22,12 @@ const connected = ref(false)
 const error = ref('')
 const notice = ref('')
 const wallTime = ref(Date.now())
-const ipcAgv = ref<GatewayAgvStatus['device']>()
+const { feedback: ipcAgv, receive: receiveIpcAgv } = useAgvFeedback()
 const ipcAgvError = ref(false)
 const ipcTracking = ref<AgvTracking>(emptyTracking)
+watch(ipcAgv, device => {
+  ipcTracking.value = updateTracking(ipcTracking.value, device ?? null, performance.now())
+}, { flush: 'sync' })
 let poll: AbortController | undefined
 let ipcAgvPoll: AbortController | undefined
 let timer: ReturnType<typeof setInterval> | undefined
@@ -42,7 +46,8 @@ const status = computed<LineStatus | undefined>(() => {
   const freshAgv = connected.value && ipcAgv.value?.fresh
   const atTank = freshAgv ? ipcAgv.value?.tank ?? null : null
   const lastTank = freshAgv ? ipcTracking.value.lastTank : null
-  return { ...current, plc, agv: { station: atTank ?? lastTank, stationConfirmed: atTank !== null, destination: null, moving: false } }
+  const destination = connected.value ? movingDestination(ipcAgv.value) : null
+  return { ...current, plc, agv: { station: atTank ?? lastTank, stationConfirmed: atTank !== null, destination, moving: false } }
 })
 const usesIpcAgv = computed(() => status.value?.agvSource === 'ipc-gateway')
 const ipcAgvLabel = computed(() => {
@@ -53,8 +58,8 @@ const ipcAgvLabel = computed(() => {
   if (!device.connected) return 'Disconnected'
   if (!device.fresh) return 'Status stale'
   if (device.tank != null) return `Tank #${device.tank}`
-  const travel = ipcTracking.value.travel
-  if (travel && !travel.arriving) return `To Tank #${travel.to}`
+  const destination = movingDestination(device)
+  if (destination !== null) return `To Tank #${destination}`
   return device.station === null ? 'Live feedback' : `Station #${device.station}`
 })
 const tank = computed(() => status.value?.tanks.find(item => item.id === selected.value))
@@ -119,14 +124,12 @@ async function refreshIpcAgv() {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]),
     })
     if (!controller.signal.aborted) {
-      ipcAgv.value = response.device
-      ipcTracking.value = updateTracking(ipcTracking.value, response.device, performance.now())
+      receiveIpcAgv(response.device)
       ipcAgvError.value = false
     }
   } catch {
     if (!controller.signal.aborted) {
-      ipcAgv.value = undefined
-      ipcTracking.value = emptyTracking
+      receiveIpcAgv(undefined)
       ipcAgvError.value = true
     }
   } finally {
@@ -139,8 +142,7 @@ watch(usesIpcAgv, enabled => {
     void refreshIpcAgv()
   } else {
     ipcAgvPoll?.abort()
-    ipcAgv.value = undefined
-    ipcTracking.value = emptyTracking
+    receiveIpcAgv(undefined)
     ipcAgvError.value = false
   }
 })
@@ -342,6 +344,7 @@ onUnmounted(() => {
         <AgvTelemetry v-if="usesIpcAgv" :device="ipcAgv" :unavailable="ipcAgvError" />
         <JobGatewayStatusPanel
           :request="requestJobGateway"
+          :live-agv="usesIpcAgv ? ipcAgv ?? null : undefined"
           :station-visit="status?.stationVisitTest"
           :test-disabled="controlsDisabled"
           @test-visit="command({ action: 'test-station-visit' })"

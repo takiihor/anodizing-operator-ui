@@ -243,15 +243,6 @@ function submit() {
         </div>
         <button type="button" class="button secondary full" disabled>Go to Tank #{{ tank.id }}</button>
         <p class="hint">{{ ipcStation === undefined ? 'Station mapping pending. ' : '' }}Live station visits are disabled in IPC status mode.</p>
-        <template v-if="visitTest?.tanks.includes(tank.id)">
-          <button type="button" class="button secondary full"
-            :disabled="disabled || visitTest.busy || mockJob?.state === 'unknown'"
-            @click="$emit('command', { action: 'test-station-visit' })"
-          >Test move to Tank #{{ tank.id }} (simulation)</button>
-          <p v-if="mockJob" class="hint" role="status">
-            {{ mockJobLabel }}<template v-if="mockJob.message"> · {{ mockJob.message }}</template>
-          </p>
-        </template>
       </section>
       <button
         v-else-if="manual && !mockVisit"
@@ -260,6 +251,16 @@ function submit() {
         :disabled="disabled || agvAtTank"
         @click="$emit('command', { action: 'move', tank: tank.id })"
       >{{ agvAtTank ? 'AGV is at this tank' : `Move AGV to tank #${tank.id}` }}</button>
+
+      <section v-if="showControls && visitTest?.tanks.includes(tank.id)" class="tank-controls" aria-label="Simulated station visit">
+        <button type="button" class="button secondary full"
+          :disabled="disabled || visitTest.busy || mockJob?.state === 'unknown'"
+          @click="$emit('command', { action: 'test-station-visit' })"
+        >Test move to Tank #{{ tank.id }} (simulation)</button>
+        <p v-if="mockJob" class="hint" role="status">
+          {{ mockJobLabel }}<template v-if="mockJob.message"> · {{ mockJob.message }}</template>
+        </p>
+      </section>
 
       <details v-if="tank.details.length" class="disclosure">
         <summary>More status</summary>

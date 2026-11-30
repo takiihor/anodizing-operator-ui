@@ -189,5 +189,6 @@ show readback. Simulation and monitor modes can still be started separately.
 ```sh
 python3 -m unittest discover -s tests
 npm --prefix frontend ci
+npm --prefix frontend test
 npm --prefix frontend run build
 ```

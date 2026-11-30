@@ -79,7 +79,7 @@ function valueFor({ field, unit }: SignalRow) {
     <div class="panel-heading">
       <div>
         <h1 id="agv-feedback-title">AGV status</h1>
-        <p role="status">{{ feedbackLabel }}<template v-if="device?.statusAge != null"> · Last report {{ device.statusAge.toFixed(1) }} s ago</template></p>
+        <p role="status">{{ feedbackLabel }}<template v-if="device?.statusAge != null"> · Report age at last check {{ device.statusAge.toFixed(1) }} s</template></p>
       </div>
     </div>
     <dl class="agv-readings">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { estimatedProgress } from './agvTravel'
+import { estimatedProgress, MAX_ESTIMATED_PROGRESS } from './agvTravel'
 import type { LiveAgvTravel } from './agvTravel'
 import type { LineStatus } from './types'
 
@@ -81,10 +81,11 @@ function trackDistance(tank: number) {
 
 const trackLine = ref<SVGPathElement>()
 const travelProgress = ref<number | null>(null)
-const manualTravel = computed(() => props.animateTravel && props.status.simulation ? props.status.manualTravel : null)
+const manualTravel = computed(() => props.animateTravel && props.status.simulation && props.status.agvSource !== 'ipc-gateway'
+  ? props.status.manualTravel : null)
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
 const liveTravel = computed(() => props.connected && !reducedMotion.matches ? props.liveTravel ?? null : null)
-const estimated = computed(() => liveTravel.value !== null && travelProgress.value !== 1)
+const estimated = computed(() => liveTravel.value !== null)
 let frame = 0
 let leg: string | undefined
 
@@ -93,11 +94,10 @@ watch([manualTravel, liveTravel, () => props.connected], ([travel, liveLeg, conn
   if (liveLeg) {
     leg = undefined
     const travelEstimate = liveLeg
-    const limit = travelEstimate.arriving ? 1 : 0.9
     function update(now: number) {
       const progress = estimatedProgress(travelEstimate, now)
       travelProgress.value = progress
-      if (progress < limit) frame = requestAnimationFrame(update)
+      if (progress < MAX_ESTIMATED_PROGRESS) frame = requestAnimationFrame(update)
     }
     update(performance.now())
     return
@@ -199,7 +199,7 @@ function formatTimer(seconds: number) {
             <span><i class="key key-step">1</i>Visit order</span>
           </template>
           <span v-if="status.agv.station !== null"><i class="key key-agv"></i>{{ estimated ? 'Estimated AGV' : agvConfirmed ? 'AGV' : 'Last confirmed AGV' }}</span>
-          <span v-if="status.simulation"><i class="key key-destination"></i>Destination</span>
+          <span v-if="status.simulation || status.agv.destination !== null"><i class="key key-destination"></i>Destination</span>
           <span><i class="key key-alarm">!</i>Alarm</span>
         </div>
 
