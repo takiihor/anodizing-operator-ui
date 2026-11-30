@@ -76,10 +76,11 @@ h3 { font-size: .93rem; }
 .brand-mark i { width: 15px; height: 2px; background: #fff; border-radius: 2px; }
 .brand-mark i:nth-child(2) { width: 10px; }
 .environment { text-decoration: none; display: inline-flex; align-items: center; gap: 7px; border: 1px solid #5b4a26; background: #2b2416; border-radius: 99px; color: #f6d9a1; padding: 4px 11px; font-size: .76rem; font-weight: 650; letter-spacing: .02em; }
-.environment:hover { background: #3a301c; }
+a.environment:hover { background: #3a301c; }
 .environment i { width: 7px; height: 7px; border-radius: 50%; background: #f2b13e; }
 .environment-monitor { color: #cbe3ff; background: #203753; border-color: #45658c; }
-.environment-monitor:hover { background: #203753; }
+.environment-modes { display: grid; justify-items: end; gap: 4px; }
+.environment-mode { padding-block: 2px; white-space: nowrap; }
 
 .page-nav { display: flex; gap: 4px; align-items: center; }
 .page-nav a { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 16px; border-radius: 8px; color: var(--header-muted); text-decoration: none; font-weight: 680; font-size: .95rem; white-space: nowrap; }
@@ -237,7 +238,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 /* ── Line map ─────────────────────────────────────────────── */
 .route-scroll { margin: 0 14px 14px; overflow-x: auto; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); }
 .map-panel { display: flex; flex-direction: column; min-height: 0; }
-.diagram { position: relative; min-width: 880px; aspect-ratio: 1000 / 460; isolation: isolate; }
+.diagram { position: relative; min-width: 880px; aspect-ratio: 1000 / 485; isolation: isolate; }
 .diagram.is-pick .station { cursor: copy; }
 .diagram.is-pick .station-foot:not(.foot-alarm) { display: none; }
 .diagram.is-pick .station:hover { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -245,6 +246,11 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 .track-bed { fill: none; stroke: #dde3ea; stroke-width: 16; stroke-linecap: round; }
 .track-line { fill: none; stroke: #8e9bab; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 10 6; }
 .track-stops circle { fill: var(--surface); stroke: #8e9bab; stroke-width: 2; }
+.track-stops .charging-stop { stroke: var(--ink-2); }
+.track-stops .charging-stop.is-occupied { fill: var(--ink); }
+
+.charging-station { position: absolute; z-index: 1; display: inline-flex; align-items: center; gap: 7px; margin-top: 7px; padding: 2px 4px 2px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--ink-2); transform: translateX(-100%); white-space: nowrap; font-size: .74rem; font-weight: 700; line-height: 1.2; }
+.charging-vehicle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 3px; color: #fff; background: var(--ink); }
 
 .map-legend { position: absolute; left: 23%; right: 2%; top: 41%; height: 12%; z-index: 0; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 6px 18px; color: var(--muted); font-size: .74rem; pointer-events: none; }
 .map-legend span { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
@@ -470,7 +476,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .app-shell { height: 100dvh; overflow: hidden; }
   .run-page, .manual-page, .recipes-page, .settings-page { flex: 1; }
   .route-scroll { flex: 1; min-height: 0; overflow: hidden; container-type: size; display: grid; place-items: center; }
-  .diagram { min-width: 0; width: min(100cqw, calc(100cqh * 1000 / 460)); container-type: inline-size; }
+  .diagram { min-width: 0; width: min(100cqw, calc(100cqh * 1000 / 485)); container-type: inline-size; }
   /* Tank cards grow with the map so labels stay readable on a large screen. */
   .station { padding: .6cqw .7cqw; }
   .station-number { font-size: max(1.2rem, 2.1cqw); }

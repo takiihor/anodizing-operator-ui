@@ -115,11 +115,26 @@ feedback in the header and **AGV status** page. IPC stations 2 and 3 map to
 physical tanks 1 and 2 after confirmed arrival. The map animates estimated
 travel between known tank positions and confirms the destination on arrival.
 Other stations retain their IPC labels until their mappings are verified.
+To commission more tanks, set `ANODIZING_AGV_TANK_STATIONS` in the Operator PC
+profile to a JSON object containing the full verified tank-to-station map.
+The default map is `{"1":2,"2":3}`. Station 1 is the charger. A new tank
+becomes available after its IPC station is learned, physically verified and
+included in the map.
 **AGV status** shows battery, speeds, station feedback, motion, sensors, faults,
-and the decoded frame details. **Go to Tank** is visible in Manual. Live moves
-are disabled in IPC status mode.
+and the decoded frame details. The default `ANODIZING_JOB_GATEWAY_MODE=read`
+shows **Go to Tank** in Manual with the action disabled.
 The **IPC Job Gateway** card reads `/v1/health`, `/v1/status`, and `/v1/jobs`.
 [IPC field results and API contract](PLC_AGV_COMMUNICATION_TEST.md#ipc-module-gateway-api--192168125118875)
+
+The `supervised` gateway mode is intended for an authorized commissioning
+session with a module key that has `read` and `jobs` scopes. It requires a
+confirmed tank mapping, the IPC's active supervised travel window, and fresh
+AGV feedback within the IPC's travel limits. **Go to Tank** claims the IPC
+lease and waits for the operator to confirm and Arm for that module at the IPC.
+Manual shows the expected IPC owner and the remaining time to confirm Arm.
+The Operator UI submits one job and reports arrival when the IPC confirms a
+stopped hold at the selected station. An unconfirmed outcome blocks another
+request in the session.
 
 ### Test a station visit with the mock Gateway
 
@@ -132,7 +147,7 @@ ANODIZING_PLC_MODE=simulation ANODIZING_AGV_MODE=simulator \
 ```
 
 Open [Manual on port 8874](http://127.0.0.1:8874/manual), select **Tank #3**,
-and press **Move AGV to tank #3**. The backend claims mock control, keeps its
+and press **Go to Tank #3**. The backend claims mock control, keeps its
 lease alive, and submits one `station_visit` after the mock reports armed.
 Follow the job ID and status in the tank panel. **Arrived and stopped** appears
 when the mock confirms the target station and stopped feedback. Restart the

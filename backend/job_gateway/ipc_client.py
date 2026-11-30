@@ -1,4 +1,4 @@
-"""Read the IPC job API over certificate-verified HTTPS."""
+"""Access the IPC job API over certificate-verified HTTPS."""
 
 from http.client import HTTPSConnection, HTTPException
 import json
@@ -6,24 +6,53 @@ from pathlib import Path
 import ssl
 from urllib.parse import urlsplit
 
-from ..agv_module.driver import STATUS_FIELDS, arrived_station
+from ..agv_module.driver import ARGUMENTS, STATUS_FIELDS, arrived_station
+from ..line import TANK_NAMES
 
 MAX_REPLY_BYTES = 512 * 1024
 DEVICE_FRESH_SECONDS = 5
 # Station IDs confirmed against the physical line.
 TANK_STATIONS = {1: 2, 2: 3}
-STATION_TANKS = {station: tank for tank, station in TANK_STATIONS.items()}
 STATUS_TEXT = {'header', 'command', 'checksum', 'fault_description'}
 VEHICLE_SIGNALS = {name for name, _ in STATUS_FIELDS.values()} | STATUS_TEXT | {
     'length', 'laser_blocked', 'roller_center_blocked', 'roller_left_blocked', 'roller_right_blocked',
 }
 
 
+def _configured_tank_stations(value):
+    if value is None:
+        return TANK_STATIONS
+    message = 'Set ANODIZING_AGV_TANK_STATIONS to a JSON object of tank numbers and unique IPC station numbers. Station 1 is the charger.'
+    try:
+        entries = json.loads(value, object_pairs_hook=tuple)
+    except (ValueError, RecursionError):
+        raise ValueError(message) from None
+    if not isinstance(entries, tuple) or not entries:
+        raise ValueError(message)
+    valid_tanks = {str(number) for number in range(1, len(TANK_NAMES) + 1)}
+    stations = set()
+    mapping = {}
+    for tank, station in entries:
+        if (tank not in valid_tanks or int(tank) in mapping or type(station) is not int
+                or not 2 <= station <= ARGUMENTS['call_station']['max'] or station in stations):
+            raise ValueError(message)
+        mapping[int(tank)] = station
+        stations.add(station)
+    return mapping
+
+
 class JobGatewayUnavailable(Exception):
     """An IPC endpoint could not provide a usable response."""
 
 
+class JobGatewayRefused(ValueError):
+    """The IPC explicitly rejected the request."""
+
+
 class JobGatewayReads:
+    tank_stations = TANK_STATIONS
+    station_tanks = {station: tank for tank, station in TANK_STATIONS.items()}
+
     def health(self):
         return self._get('health')
 
@@ -33,8 +62,7 @@ class JobGatewayReads:
     def jobs(self):
         return self._get('jobs')
 
-    @staticmethod
-    def agv_feedback(status):
+    def agv_feedback(self, status):
         device = status.get('device')
         if not isinstance(device, dict) or type(device.get('connected')) is not bool:
             return None
@@ -73,10 +101,10 @@ class JobGatewayReads:
             'fresh': fresh,
             'statusAge': age,
             'station': station,
-            'tank': STATION_TANKS.get(confirmed_station),
+            'tank': self.station_tanks.get(confirmed_station),
             'arrived': confirmed_station is not None,
             'targetStation': target,
-            'targetTank': STATION_TANKS.get(target) if report.get('mode') == 2 else None,
+            'targetTank': self.station_tanks.get(target) if report.get('mode') == 2 else None,
             'motion': motion,
             'speed': speed,
             'fault': fault if type(fault) is int and fault >= 0 else None,
@@ -131,9 +159,9 @@ class IPCJobGateway(JobGatewayReads):
             return None
         if not all((url, cert_file, key_file)):
             raise ValueError('Set the IPC job gateway URL, certificate file and module key file together.')
-        return cls(url, cert_file, key_file)
+        return cls(url, cert_file, key_file, tank_stations=_configured_tank_stations(env.get('ANODIZING_AGV_TANK_STATIONS')))
 
-    def __init__(self, url, cert_file, key_file, *, timeout=2):
+    def __init__(self, url, cert_file, key_file, *, timeout=2, tank_stations=TANK_STATIONS):
         try:
             endpoint = urlsplit(url)
             port = endpoint.port
@@ -144,6 +172,8 @@ class IPCJobGateway(JobGatewayReads):
             raise ValueError('Use the IPC job gateway HTTPS origin without a path or credentials.')
         self.host, self.port = endpoint.hostname, port or 443
         self.timeout = timeout
+        self.tank_stations = dict(tank_stations)
+        self.station_tanks = {station: tank for tank, station in self.tank_stations.items()}
         try:
             self.context = ssl.create_default_context(cafile=cert_file)
         except OSError:
@@ -157,11 +187,20 @@ class IPCJobGateway(JobGatewayReads):
         self.headers = {'Accept': 'application/json', 'Authorization': f'Bearer {key}'}
 
     def _get(self, resource):
+        return self._request('GET', resource)
+
+    def _request(self, method, resource, body=None):
         connection = HTTPSConnection(self.host, self.port, timeout=self.timeout, context=self.context)
         try:
-            connection.request('GET', f'/v1/{resource}', headers=self.headers)
+            headers = self.headers if body is None else {**self.headers, 'Content-Type': 'application/json'}
+            data = None if body is None else json.dumps(body, allow_nan=False).encode()
+            if data is None:
+                connection.request(method, f'/v1/{resource}', headers=headers)
+            else:
+                connection.request(method, f'/v1/{resource}', body=data, headers=headers)
             with connection.getresponse() as response:
-                if response.status != 200:
+                code = response.status
+                if code != 200 and not (method == 'POST' and code in (400, 401, 403, 409, 422)):
                     raise JobGatewayUnavailable(f'IPC {resource} returned HTTP {response.status}.')
                 data = response.read(MAX_REPLY_BYTES + 1)
             if len(data) > MAX_REPLY_BYTES:
@@ -169,21 +208,40 @@ class IPCJobGateway(JobGatewayReads):
             payload = json.loads(data)
             if not isinstance(payload, dict):
                 raise JobGatewayUnavailable(f'IPC {resource} returned an invalid response.')
+            if code != 200:
+                reason = payload.get('error')
+                if not isinstance(reason, str) or not reason.strip():
+                    raise JobGatewayUnavailable(f'IPC {resource} returned an invalid refusal.')
+                raise JobGatewayRefused(reason[:320])
             return payload
+        except JobGatewayRefused:
+            raise
         except ssl.SSLCertVerificationError:
             raise JobGatewayUnavailable('The IPC certificate could not be verified.') from None
         except (OSError, HTTPException, ValueError, RecursionError):
-            raise JobGatewayUnavailable(f'Could not read IPC {resource}.') from None
+            raise JobGatewayUnavailable(f'Could not complete IPC {resource}.') from None
         finally:
             connection.close()
 
 
+class IPCStationVisitGateway(IPCJobGateway):
+    """Allow the supervised station-visit operations for an opted-in console."""
+
+    def request(self, method, resource, body=None):
+        path, _, query = resource.partition('?')
+        if method == 'GET' and path == 'status' and body is None and (not query or query.startswith('job_id=visit-')):
+            return self._get(resource)
+        if method == 'POST' and resource in ('claim', 'heartbeat', 'submit', 'release') and isinstance(body, dict):
+            return self._request(method, resource, body)
+        raise ValueError('This operation is outside the supervised station-visit API.')
+
+
 class GatewayAgvMonitor:
     setup_url = None
-    tank_stations = TANK_STATIONS
 
     def __init__(self, gateway: IPCJobGateway):
         self.gateway = gateway
+        self.tank_stations = gateway.tank_stations
 
     def status(self):
         return {'linkMode': 'ipc-gateway', 'device': self.gateway.agv_feedback(self.gateway.status())}

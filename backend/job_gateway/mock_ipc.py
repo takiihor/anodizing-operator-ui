@@ -9,7 +9,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from .ipc_client import JobGatewayReads, JobGatewayUnavailable, MAX_REPLY_BYTES
+from .ipc_client import JobGatewayReads, JobGatewayRefused, JobGatewayUnavailable, MAX_REPLY_BYTES
 
 MOCK_OWNER = 'operator-ui'
 MOCK_STATIONS = {3: 3}
@@ -19,7 +19,7 @@ ACCEPTED_SECONDS = 0.9
 ARRIVAL_SECONDS = 3.8
 
 
-class MockGatewayRefused(ValueError):
+class MockGatewayRefused(JobGatewayRefused):
     """The mock rejected the request before accepting it."""
 
 
@@ -40,7 +40,7 @@ class MockIPC:
             return
         if now >= self.deadline:
             if self.active_job_id is not None:
-                self.jobs[self.active_job_id]['state'] = 'stopped'
+                self.jobs[self.active_job_id].update(state='done', outcome='stopped')
                 self.active_job_id = None
             self.lease = None
             return
@@ -48,7 +48,9 @@ class MockIPC:
             job = self.jobs[self.active_job_id]
             elapsed = now - job['accepted_at']
             if elapsed >= ARRIVAL_SECONDS:
-                job.update(state='done', result={'station': job['station'], 'stopped': True})
+                job.update(state='done', outcome='succeeded', result={'hold': {
+                    'location': 'station', 'station': job['station'], 'stopped': True,
+                }})
                 self.active_job_id = None
             elif elapsed >= ACCEPTED_SECONDS:
                 job['state'] = 'running'
@@ -76,7 +78,8 @@ class MockIPC:
             if method == 'GET':
                 if url.path == '/v1/health':
                     return {'build': 'operator-ui-mock', 'protocol': 2, 'boot': self.boot,
-                            'gateway_enabled': True, 'simulated': True, 'motion_enabled': True}
+                            'gateway_enabled': True, 'simulated': True, 'motion_enabled': True,
+                            'job_types': {'station_visit': 1}}
                 if url.path == '/v1/status':
                     job_id = parse_qs(url.query).get('job_id', [None])[0]
                     return self._status(now, job_id)

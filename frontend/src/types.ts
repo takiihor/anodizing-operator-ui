@@ -71,6 +71,7 @@ export interface MockStationVisit {
     state: 'claiming' | 'waiting_for_arm' | 'submitting' | 'checking' | 'accepted' | 'running'
       | 'done' | 'stopped' | 'refused' | 'failed' | 'unknown'
     message: string | null
+    arm?: { owner: string; remainingSeconds: number }
   } | null
 }
 
@@ -162,10 +163,12 @@ export interface LineStatus {
   simulation: boolean
   plc: { quality: Quality; sampleTime: string | null; remote: boolean | null }
   doorPilot?: { tank: number; revision: string | null; nextAction: DoorPilotAction | null; message: string }
+  jobGatewayMode?: 'read' | 'mock' | 'supervised'
   agvSource?: 'ipc-gateway'
   agvTankStations?: Partial<Record<number, number>>
   agv: { station: number | null; stationConfirmed: boolean; destination: number | null; moving: boolean }
   manualTravel?: { durationMs: number; remainingMs: number } | null
+  stationVisit?: MockStationVisit
   mockStationVisit?: MockStationVisit
   stationVisitTest?: MockStationVisit
   scenario: { lowWater: boolean; timeScale: number } | null
@@ -188,6 +191,7 @@ export type Command =
   | { action: 'tank-control'; tank: number; control: TankControlId; active: boolean }
   | { action: 'plc-door'; tank: number; operation: DoorPilotAction; revision: string; confirmed: true }
   | { action: 'move'; tank: number }
+  | { action: 'station-visit'; tank: number; confirmed: true }
   | { action: 'test-station-visit' }
   | { action: 'simulation'; lowWater: boolean; quality: Quality }
   | { action: 'select-recipe'; id: string }

@@ -1,48 +1,61 @@
-"""Submit and follow one Manual station visit against the loopback mock IPC."""
+"""Submit and follow one supervised station visit while keeping its IPC lease alive."""
 
+from math import ceil, isfinite
 from threading import Event, Lock, Thread
-from time import monotonic
+from time import monotonic, time
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from .ipc_client import JobGatewayUnavailable
-from .mock_ipc import MOCK_OWNER, MOCK_STATIONS, MockGatewayRefused, MockIPCClient
+from ..agv_module.driver import station_limit
+from .ipc_client import JobGatewayRefused, JobGatewayUnavailable
+from .mock_ipc import MOCK_STATIONS, MockIPCClient
 
 HEARTBEAT_SECONDS = 1
 ARM_TIMEOUT_SECONDS = 8
 JOB_TIMEOUT_SECONDS = 20
+SUPERVISED_ARM_TIMEOUT_SECONDS = 90
+SUPERVISED_JOB_TIMEOUT_SECONDS = 45
 
 
-class MockStationVisit:
+class StationVisit:
     """Keep the job alive on the backend while the browser polls local status."""
 
-    def __init__(self, gateway: MockIPCClient, *, repeatable=False):
+    def __init__(self, gateway, *, tanks, supervised, repeatable=True):
         self.gateway = gateway
+        self.tanks = dict(tanks)
+        self.supervised = supervised
         self.repeatable = repeatable
         self._lock = Lock()
         self._closed = Event()
         self._worker = None
         self._job = None
+        self._arm_deadline = None
+        self._arm_owner = None
 
     def start(self, tank):
-        if type(tank) is not int or tank not in MOCK_STATIONS:
-            raise ValueError('The mock gateway demo serves Tank 3.')
+        if type(tank) is not int or tank not in self.tanks:
+            raise ValueError('Choose a tank with a confirmed IPC station mapping.')
         with self._lock:
             if self._closed.is_set() or (self._worker and self._worker.is_alive()):
                 raise ValueError('Wait for the current station visit to finish.')
             if self._job:
                 state = self._job['state']
-                if state == 'unknown' or (state == 'done' and not self.repeatable):
+                if state == 'unknown':
+                    raise ValueError('The previous outcome is unconfirmed. Review the IPC job and the AGV on site.')
+                if state == 'done' and not self.repeatable:
                     raise ValueError('Restart the console to run another simulated visit.')
             job_id = f'visit-{uuid4().hex}'
-            self._job = {'jobId': job_id, 'tank': tank, 'station': MOCK_STATIONS[tank],
+            self._job = {'jobId': job_id, 'tank': tank, 'station': self.tanks[tank],
                          'state': 'claiming', 'message': None}
-            self._worker = Thread(target=self._visit, args=(job_id, MOCK_STATIONS[tank]), daemon=True)
+            self._worker = Thread(target=self._visit, args=(job_id, self.tanks[tank]), daemon=True)
             self._worker.start()
 
     def snapshot(self):
         with self._lock:
-            return {'tanks': list(MOCK_STATIONS), 'job': dict(self._job) if self._job else None,
+            job = dict(self._job) if self._job else None
+            if job is not None and job['state'] == 'waiting_for_arm' and self._arm_deadline is not None:
+                job['arm'] = {'owner': self._arm_owner, 'remainingSeconds': max(0, ceil(self._arm_deadline - monotonic()))}
+            return {'tanks': list(self.tanks), 'job': job,
                     'busy': self._worker is not None and self._worker.is_alive()}
 
     def close(self):
@@ -52,9 +65,37 @@ class MockStationVisit:
         if worker is not None:
             worker.join(timeout=3)
 
-    def _update(self, state, message=None):
+    def _update(self, state, message=None, *, arm_deadline=None, arm_owner=None):
         with self._lock:
             self._job.update(state=state, message=message)
+            self._arm_deadline = arm_deadline
+            self._arm_owner = arm_owner
+
+    def _check_feedback(self, health, status, station):
+        window = health.get('manual_travel_until')
+        if type(window) not in (int, float) or not isfinite(window) or time() >= window:
+            raise JobGatewayRefused('The IPC supervised travel window is closed.')
+        if health.get('manual_travel_missing_evidence') is not False:
+            raise JobGatewayRefused('The IPC lacks supervised travel evidence.')
+
+        feedback = self.gateway.agv_feedback(status) or {}
+        signals = feedback.get('signals', {})
+        if not feedback.get('fresh') or not feedback.get('arrived') or feedback.get('motion') != 'stopped':
+            raise JobGatewayRefused('The IPC must confirm the AGV is stopped at a station.')
+        if feedback.get('fault') != 0 or signals.get('obstacle_stop') is not False:
+            raise JobGatewayRefused('The IPC reports a fault or obstacle stop.')
+        if signals.get('mode') != 2 or station > station_limit(signals.get('max_stations', 0)):
+            raise JobGatewayRefused('The target must be in the AGV learned station range in station-call mode.')
+        if feedback.get('station') == station:
+            raise JobGatewayRefused('The AGV is already at the requested station.')
+        battery = signals.get('battery_percent')
+        floor = health.get('manual_travel_min_battery')
+        if type(floor) not in (int, float) or not 0 <= floor <= 100:
+            raise JobGatewayUnavailable('The IPC did not provide a valid battery threshold.')
+        isolated = health.get('manual_travel_isolated_track') is True
+        if type(battery) is not int or battery < floor or (isolated and battery == floor):
+            minimum = 'above' if isolated else 'at least'
+            raise JobGatewayRefused(f'The AGV battery must be {minimum} {floor:g}% for this visit.')
 
     def _visit(self, job_id, station):
         lease = None
@@ -71,36 +112,55 @@ class MockStationVisit:
                     'lease_id': lease, 'sequence': heartbeat_sequence,
                 })
                 if heartbeat.get('lease_valid') is not True or heartbeat.get('boot') != boot:
-                    raise JobGatewayUnavailable('The mock IPC lease changed.')
+                    raise JobGatewayUnavailable('The IPC lease changed.')
                 next_heartbeat = now + HEARTBEAT_SECONDS
             status = self.gateway.request('GET', 'status' + query)
             if status.get('boot') != boot:
-                raise JobGatewayUnavailable('The mock IPC restarted.')
+                raise JobGatewayUnavailable('The IPC restarted.')
             return status
 
         try:
             health = self.gateway.health()
-            if (health.get('simulated') is not True or health.get('protocol') != 2
-                    or health.get('gateway_enabled') is not True or health.get('motion_enabled') is not True):
-                raise MockGatewayRefused('Use the loopback mock IPC with station visits enabled.')
-            claim = self.gateway.request('POST', 'claim', {})
-            lease, boot, generation = (claim.get(key) for key in ('lease_id', 'boot', 'stop_generation'))
-            if not isinstance(lease, str) or not lease or boot != health.get('boot') or type(generation) is not int:
-                raise JobGatewayUnavailable('The mock IPC did not grant a usable lease.')
+            job_types = health.get('job_types')
+            if (health.get('protocol') != 2 or not isinstance(job_types, dict)
+                    or type(job_types.get('station_visit')) is not int or job_types['station_visit'] != 1
+                    or health.get('gateway_enabled') is not True or health.get('simulated') is not (not self.supervised)):
+                raise JobGatewayRefused('The IPC does not advertise station visits for this console mode.')
+            if self.supervised:
+                status = self.gateway.status()
+                if (status.get('boot') != health.get('boot') or status.get('owner') is not None
+                        or status.get('recovery_required') is not False or status.get('active_job_id') is not None):
+                    raise JobGatewayRefused('The IPC must be idle and available for supervised control.')
+                self._check_feedback(health, status, station)
+            elif health.get('motion_enabled') is not True:
+                raise JobGatewayRefused('Use the loopback mock IPC with station visits enabled.')
 
-            self._update('waiting_for_arm')
-            deadline = monotonic() + ARM_TIMEOUT_SECONDS
+            if self._closed.is_set():
+                return
+            claim = self.gateway.request('POST', 'claim', {})
+            owner, lease, boot, generation = (claim.get(key) for key in ('owner', 'lease_id', 'boot', 'stop_generation'))
+            if (not isinstance(owner, str) or not owner or not isinstance(lease, str) or not lease
+                    or not isinstance(boot, str) or not boot or boot != health.get('boot') or type(generation) is not int):
+                raise JobGatewayUnavailable('The IPC did not grant a usable lease.')
+
+            deadline = monotonic() + (SUPERVISED_ARM_TIMEOUT_SECONDS if self.supervised else ARM_TIMEOUT_SECONDS)
+            self._update('waiting_for_arm', arm_deadline=deadline, arm_owner=owner)
             while not self._closed.is_set() and monotonic() < deadline:
                 status = read_status()
-                if (status.get('owner') != MOCK_OWNER or status.get('lease_valid') is not True
+                if (status.get('owner') != owner or status.get('lease_valid') is not True
                         or status.get('stop_generation') != generation or status.get('recovery_required') is not False
                         or status.get('active_job_id') is not None or status.get('module_attestation_expired') is not False):
-                    raise MockGatewayRefused('The mock IPC control state changed before submission.')
-                if status.get('armed') is True and status.get('armed_for') == MOCK_OWNER:
+                    raise JobGatewayRefused('The IPC control state changed before submission.')
+                if status.get('armed') is True and status.get('armed_for') == owner:
+                    if self.supervised:
+                        attestation = status.get('module_attestation')
+                        if not isinstance(attestation, dict) or attestation.get('owner') != owner:
+                            raise JobGatewayRefused('The IPC did not confirm the on-site Arm for this module.')
+                        self._check_feedback(health, status, station)
                     break
                 self._closed.wait(.2)
             else:
-                raise MockGatewayRefused('The mock IPC did not arm in time.')
+                raise JobGatewayRefused('The IPC did not report Arm before the wait expired.')
 
             if self._closed.is_set():
                 return
@@ -111,39 +171,46 @@ class MockStationVisit:
                     'lease_id': lease, 'stop_generation': generation, 'job_id': job_id,
                     'type': 'station_visit', 'version': 1, 'params': {'station': station},
                 })
-            except MockGatewayRefused:
+            except JobGatewayRefused:
                 settled = True
                 raise
             except JobGatewayUnavailable:
                 self._update('checking', 'Submit receipt missing. Checking the same job ID.')
 
             query = '?' + urlencode({'job_id': job_id})
-            deadline = monotonic() + JOB_TIMEOUT_SECONDS
+            deadline = monotonic() + (SUPERVISED_JOB_TIMEOUT_SECONDS if self.supervised else JOB_TIMEOUT_SECONDS)
             while not self._closed.is_set() and monotonic() < deadline:
                 status = read_status(query)
                 job = status.get('job')
                 if job is not None:
                     if not isinstance(job, dict) or job.get('job_id') != job_id:
-                        raise JobGatewayUnavailable('The mock IPC did not return the requested job.')
+                        raise JobGatewayUnavailable('The IPC did not return the requested job.')
                     state = job.get('state')
+                    outcome = job.get('outcome')
+                    if state == 'interrupted' or outcome in ('unknown', 'held'):
+                        self._update('unknown', 'The IPC could not confirm the job outcome. Review the AGV on site.')
+                        return
+                    if state in ('refused', 'failed', 'stopped') or (state == 'done' and outcome in ('failed', 'stopped')):
+                        settled = True
+                        message = job.get('error')
+                        self._update(outcome if state == 'done' else state, message[:320] if isinstance(message, str) else None)
+                        return
                     if state == 'done':
                         settled = True
                         result = job.get('result')
-                        if (not isinstance(result, dict) or result.get('station') != station
-                                or result.get('stopped') is not True):
-                            raise JobGatewayUnavailable('The mock IPC did not confirm arrival and stopped feedback.')
+                        hold = result.get('hold') if isinstance(result, dict) else None
+                        if (outcome != 'succeeded' or not isinstance(hold, dict) or hold.get('location') != 'station'
+                                or type(hold.get('station')) is not int or hold['station'] != station
+                                or hold.get('stopped') is not True):
+                            raise JobGatewayUnavailable('The IPC did not confirm arrival and stopped feedback.')
                         self._update('done')
-                        return
-                    if state in ('refused', 'failed', 'stopped'):
-                        settled = True
-                        self._update(state)
                         return
                     if state in ('accepted', 'running'):
                         self._update(state)
                 self._closed.wait(.25)
-            self._update('unknown', 'No final job status received from the mock IPC.')
-        except (JobGatewayUnavailable, MockGatewayRefused) as error:
-            state = 'refused' if isinstance(error, MockGatewayRefused) else 'failed'
+            self._update('unknown', 'No final job status received from the IPC.')
+        except (JobGatewayUnavailable, JobGatewayRefused) as error:
+            state = 'refused' if isinstance(error, JobGatewayRefused) else 'failed'
             if submitted and (not settled or state == 'failed'):
                 state = 'unknown'
             self._update(state, str(error))
@@ -151,6 +218,16 @@ class MockStationVisit:
             if isinstance(lease, str) and lease and (not submitted or settled):
                 try:
                     self.gateway.request('POST', 'release', {'lease_id': lease})
-                except (JobGatewayUnavailable, MockGatewayRefused):
+                except (JobGatewayUnavailable, JobGatewayRefused):
                     with self._lock:
-                        self._job['message'] = 'The mock IPC did not confirm release of the lease.'
+                        self._job['message'] = self._job['message'] or 'The IPC did not confirm release of the lease.'
+
+
+class MockStationVisit(StationVisit):
+    def __init__(self, gateway: MockIPCClient, *, repeatable=False):
+        super().__init__(gateway, tanks=MOCK_STATIONS, supervised=False, repeatable=repeatable)
+
+
+class SupervisedStationVisit(StationVisit):
+    def __init__(self, gateway):
+        super().__init__(gateway, tanks=gateway.tank_stations, supervised=True)

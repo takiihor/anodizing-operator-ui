@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { estimatedProgress, MAX_ESTIMATED_PROGRESS } from './agvTravel'
+import { CHARGING_STATION, estimatedProgress, MAX_ESTIMATED_PROGRESS } from './agvTravel'
 import type { LiveAgvTravel } from './agvTravel'
 import type { LineStatus } from './types'
 
@@ -15,21 +15,23 @@ const props = withDefaults(defineProps<{
   pick?: boolean
   animateTravel?: boolean
   liveTravel?: LiveAgvTravel | null
+  agvAtCharger?: boolean
   title?: string
   hint?: string
 }>(), { showRecipe: true, sequence: null, pick: false, title: 'Line map', hint: '' })
 defineEmits<{ select: [id: number] }>()
 
-// Map coordinates in a 1000 × 460 box. The guide track runs outside both rows,
+// Map coordinates in a 1000 × 485 box. The guide track runs outside both rows,
 // with the bend on the left and ultrasonic cleaning at the lower right.
 const WIDTH = 1000
-const HEIGHT = 460
+const HEIGHT = 485
 const CARD_W = 88
 const CARD_H = 92
 const TRACK_TOP = 38
 const TRACK_BOTTOM = 422
 const TRACK_LEFT = 60
 const TRACK_RIGHT = 990
+const CHARGING_POINT_X = TRACK_RIGHT - 6
 const TURN_RADIUS = 38
 const ROW_LEFT = 265
 const ROW_RIGHT = 935
@@ -188,8 +190,16 @@ function formatTimer(seconds: number) {
           <path ref="trackLine" class="track-line" :d="TRACK_PATH" />
           <g class="track-stops">
             <circle v-for="tank in stations" :key="tank.id" :cx="trackPoint(tank.id).x" :cy="trackPoint(tank.id).y" r="4" />
+            <circle class="charging-stop" :class="{ 'is-occupied': agvAtCharger }" :cx="CHARGING_POINT_X" :cy="TRACK_BOTTOM" r="6" />
           </g>
         </svg>
+
+        <div class="charging-station" :style="pct(CHARGING_POINT_X, TRACK_BOTTOM)" :title="`IPC Station #${CHARGING_STATION}`">
+          <span>Charging station</span>
+          <span v-if="agvAtCharger" class="charging-vehicle" role="img" aria-label="AGV at charging station">
+            <span class="vehicle-icon" aria-hidden="true"></span>AGV
+          </span>
+        </div>
 
         <div class="map-legend" aria-hidden="true">
           <span class="legend-title">AGV guide track</span>

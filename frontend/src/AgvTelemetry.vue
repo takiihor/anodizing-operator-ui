@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { atChargingStation } from './agvTravel'
 import type { GatewayAgvFeedback } from './types'
 
 const props = defineProps<{ device?: GatewayAgvFeedback | null; unavailable: boolean }>()
@@ -16,6 +17,7 @@ const feedbackLabel = computed(() => {
   return props.device.fresh ? 'Live feedback' : 'Status stale'
 })
 const motionLabel = computed(() => ({ moving: 'Moving', stopped: 'Stopped', unknown: 'Unknown' })[props.device?.motion ?? 'unknown'])
+const atCharger = computed(() => atChargingStation(props.device))
 
 interface SignalRow {
   field: string
@@ -90,8 +92,8 @@ function valueFor({ field, unit }: SignalRow) {
       </div>
       <div>
         <dt>Position</dt>
-        <dd>{{ device?.tank != null ? `Tank #${device.tank}` : device?.station != null ? `Station #${device.station}` : '—' }}</dd>
-        <small v-if="device?.tank != null">Station #{{ device.station }}</small>
+        <dd>{{ atCharger ? 'Charging station' : device?.tank != null ? `Tank #${device.tank}` : device?.station != null ? `Station #${device.station}` : '—' }}</dd>
+        <small v-if="atCharger || device?.tank != null">Station #{{ device?.station }}</small>
       </div>
       <div><dt>Motion</dt><dd>{{ motionLabel }}</dd></div>
       <div><dt>Actual speed</dt><dd>{{ device?.speed == null ? '—' : `${device.speed} m/h` }}</dd></div>

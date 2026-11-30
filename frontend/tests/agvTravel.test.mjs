@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { emptyTracking, estimatedProgress, movingDestination, updateTracking } from '../src/agvTravel.ts'
+import { atChargingStation, emptyTracking, estimatedProgress, movingDestination, updateTracking } from '../src/agvTravel.ts'
 
 const arrival = tank => ({ fresh: true, arrived: true, tank, motion: 'stopped', targetTank: tank })
 const moving = { fresh: true, arrived: false, tank: null, motion: 'moving', targetTank: 2 }
+
+test('the charging station is occupied only with a fresh, confirmed Station 1 arrival', () => {
+  const chargingArrival = { ...arrival(null), station: 1 }
+  assert.equal(atChargingStation(chargingArrival), true)
+  assert.equal(atChargingStation({ ...chargingArrival, arrived: false }), false)
+  assert.equal(atChargingStation({ ...chargingArrival, fresh: false }), false)
+  assert.equal(atChargingStation({ ...arrival(1), station: 2 }), false)
+})
 
 test('consecutive confirmed arrivals put the marker at the latest tank immediately', () => {
   const first = updateTracking(emptyTracking, arrival(1), 0)

@@ -8,13 +8,14 @@ import RunBar from './RunBar.vue'
 import SettingsPage from './SettingsPage.vue'
 import TankPanel from './TankPanel.vue'
 import TrackMap from './TrackMap.vue'
-import { emptyTracking, movingDestination, updateTracking } from './agvTravel'
+import { atChargingStation, emptyTracking, movingDestination, updateTracking } from './agvTravel'
 import type { AgvTracking } from './agvTravel'
 import { useAgvFeedback } from './useAgvFeedback'
 import { navigate, page, TITLES } from './router'
 import type { AgvStatus, Command, GatewayAgvStatus, JobGatewayStatus, LineStatus, Mode, Page, RecipeLibrary } from './types'
 
 let token = document.querySelector<HTMLMetaElement>('meta[name="module-token"]')?.content ?? ''
+const readOnlyPreview = !!document.querySelector('meta[name="operator-preview"][content="read-only"]')
 const snapshot = ref<LineStatus>()
 const selected = ref(1)
 const busy = ref(false)
@@ -36,6 +37,7 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined
 
 const NAV: Page[] = ['run', 'manual', 'recipes', 'settings', 'agv']
 const PAGE_MODE: Partial<Record<Page, Mode>> = { run: 'automatic', manual: 'manual' }
+const IPC_MODE_LABELS = { read: 'Read-only', mock: 'Mock', supervised: 'Supervised write' }
 
 const status = computed<LineStatus | undefined>(() => {
   const current = snapshot.value
@@ -50,6 +52,7 @@ const status = computed<LineStatus | undefined>(() => {
   return { ...current, plc, agv: { station: atTank ?? lastTank, stationConfirmed: atTank !== null, destination, moving: false } }
 })
 const usesIpcAgv = computed(() => status.value?.agvSource === 'ipc-gateway')
+const agvAtCharger = computed(() => connected.value && atChargingStation(ipcAgv.value))
 const ipcAgvLabel = computed(() => {
   if (ipcAgvError.value) return 'IPC unavailable'
   const device = ipcAgv.value
@@ -57,6 +60,7 @@ const ipcAgvLabel = computed(() => {
   if (!device) return 'No device feedback'
   if (!device.connected) return 'Disconnected'
   if (!device.fresh) return 'Status stale'
+  if (agvAtCharger.value) return 'Charging station'
   if (device.tank != null) return `Tank #${device.tank}`
   const destination = movingDestination(device)
   if (destination !== null) return `To Tank #${destination}`
@@ -64,8 +68,8 @@ const ipcAgvLabel = computed(() => {
 })
 const tank = computed(() => status.value?.tanks.find(item => item.id === selected.value))
 const active = computed(() => status.value?.run.state === 'running' || status.value?.agv.moving === true
-  || status.value?.mockStationVisit?.busy === true)
-const controlsDisabled = computed(() => busy.value || !connected.value || active.value)
+  || status.value?.mockStationVisit?.busy === true || status.value?.stationVisit?.busy === true)
+const controlsDisabled = computed(() => readOnlyPreview || busy.value || !connected.value || active.value)
 const freshData = computed(() => connected.value && status.value?.plc.quality === 'live')
 const alarms = computed(() => status.value?.tanks.filter(item => item.alarm) ?? [])
 const pageMode = computed(() => PAGE_MODE[page.value])
@@ -85,6 +89,7 @@ const plcLabel = computed(() => {
 })
 
 async function request<T>(path: string, init: RequestInit): Promise<T> {
+  if (readOnlyPreview && init.method === 'POST') throw new Error('This Operator UI preview is read-only.')
   const url = `/api/${path}`
   const headers = new Headers(init.headers)
   headers.set('X-Operator-Token', token)
@@ -191,6 +196,7 @@ async function command(action: Command): Promise<boolean> {
       signal: AbortSignal.timeout(action.action === 'plc-door' ? 10000 : 5000),
     })
     if (action.action === 'settings') notice.value = `Settings confirmed for tank #${action.tank}.`
+    else if (action.action === 'station-visit') notice.value = `Station visit requested for tank #${action.tank}.`
     else if (action.action === 'move') notice.value = snapshot.value.mockStationVisit
       ? `Mock station visit requested for tank #${action.tank}.` : `Move to tank #${action.tank} requested.`
     else notice.value = NOTICES[action.action] ?? ''
@@ -199,6 +205,8 @@ async function command(action: Command): Promise<boolean> {
   } catch (failure) {
     if (action.action === 'plc-door' && (failure instanceof DOMException || failure instanceof TypeError)) {
       error.value = 'Door request outcome is unknown. Check the door and PLC feedback before continuing.'
+    } else if (action.action === 'station-visit' && (failure instanceof DOMException || failure instanceof TypeError)) {
+      error.value = 'Request receipt not received. Check the station visit status before trying again.'
     } else {
       error.value = failure instanceof Error ? failure.message : 'Could not reach the line service.'
     }
@@ -300,7 +308,7 @@ onUnmounted(() => {
             <dd v-if="usesIpcAgv">
               <strong><i class="dot" aria-hidden="true"></i>{{ ipcAgvLabel }}</strong>
               <small>
-                <template v-if="ipcAgv?.tank != null">Station #{{ ipcAgv.station }}</template><template v-else>IPC feedback</template>
+                <template v-if="agvAtCharger || ipcAgv?.tank != null">Station #{{ ipcAgv?.station }}</template><template v-else>IPC feedback</template>
                 <template v-if="ipcAgv?.motion === 'stopped'"> · Stopped</template><template v-else-if="ipcAgv?.motion === 'moving'"> · Moving</template>
               </small>
             </dd>
@@ -332,10 +340,17 @@ onUnmounted(() => {
             </dd>
           </div>
         </dl>
-        <a v-if="status?.simulation" href="/settings" data-nav="settings" class="environment" title="Simulation controls are on the Settings page">
-          <i aria-hidden="true"></i> Simulation
-        </a>
-        <span v-else-if="status" class="environment environment-monitor">{{ status.doorPilot ? 'PLC door pilot' : 'PLC monitor' }}</span>
+        <div v-if="status || readOnlyPreview" class="environment-modes">
+          <a v-if="status?.simulation" href="/settings" data-nav="settings" class="environment" title="Simulation controls are on the Settings page">
+            <i aria-hidden="true"></i> Simulation
+          </a>
+          <span v-else-if="status" class="environment environment-monitor">{{ status.doorPilot ? 'PLC door pilot' : 'PLC monitor' }}</span>
+          <span v-if="readOnlyPreview" class="environment environment-mode environment-monitor">Preview · Read-only</span>
+          <span v-else-if="status?.jobGatewayMode" class="environment environment-mode"
+            :class="{ 'environment-monitor': !connected || status.jobGatewayMode === 'read' }">
+            IPC access · {{ connected ? IPC_MODE_LABELS[status.jobGatewayMode] : 'Unavailable' }}
+          </span>
+        </div>
       </div>
     </header>
 
@@ -373,13 +388,13 @@ onUnmounted(() => {
             class="area-bar"
             :status="status"
             :connected="connected"
-            :busy="busy"
+            :busy="busy || readOnlyPreview"
             :disabled="controlsDisabled"
             :command="command"
             @select="id => selected = id"
           />
           <TrackMap class="area-map" :status="status" :selected="selected" :connected="connected"
-            :live-travel="ipcTracking.travel" @select="id => selected = id" />
+            :live-travel="ipcTracking.travel" :agv-at-charger="agvAtCharger" @select="id => selected = id" />
           <TankPanel class="area-side" :tank="tank" :status="status" :disabled="controlsDisabled" @command="command" />
         </div>
 
@@ -390,6 +405,7 @@ onUnmounted(() => {
             :selected="selected"
             :connected="connected"
             :live-travel="ipcTracking.travel"
+            :agv-at-charger="agvAtCharger"
             :show-recipe="false"
             :title="status.simulation ? 'Manual control' : 'Tank monitor'"
             :hint="status.simulation ? 'Select any tank to access its controls, PLC settings, and AGV move command.' : 'Select any tank to view its PLC readings and equipment status.'"
@@ -400,7 +416,7 @@ onUnmounted(() => {
               <a href="/agv" data-nav="agv" class="button ghost button-link">{{ usesIpcAgv ? 'AGV status' : 'AGV jog controls' }}</a>
             </template>
           </TrackMap>
-          <TankPanel class="area-side" :tank="tank" :status="status" :disabled="controlsDisabled" :check-plc="checkPlc"
+          <TankPanel class="area-side" :tank="tank" :status="status" :disabled="controlsDisabled" :check-plc="checkPlc" :read-only-preview="readOnlyPreview"
             show-controls @command="command" />
         </div>
 

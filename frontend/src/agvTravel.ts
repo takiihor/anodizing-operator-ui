@@ -14,6 +14,11 @@ export interface AgvTracking {
 
 export const emptyTracking: AgvTracking = { lastTank: null, travel: null }
 export const MAX_ESTIMATED_PROGRESS = 0.9
+export const CHARGING_STATION = 1
+
+export function atChargingStation(feedback: GatewayAgvFeedback | null | undefined) {
+  return feedback?.fresh === true && feedback.arrived && feedback.station === CHARGING_STATION
+}
 
 export function estimatedProgress(travel: LiveAgvTravel, now: number) {
   const elapsed = Math.max(0, now - travel.startedAt)

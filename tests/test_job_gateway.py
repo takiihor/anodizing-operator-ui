@@ -47,6 +47,25 @@ class JobGatewayTest(unittest.TestCase):
         context.assert_called_once_with(cafile=self.cert_file)
         return gateway
 
+    def test_configured_tank_map_is_used_for_feedback_and_rejects_ambiguous_stations(self):
+        env = {'ANODIZING_JOB_GATEWAY_URL': 'https://ipc.test:18875',
+               'ANODIZING_JOB_GATEWAY_CERT_FILE': self.cert_file,
+               'ANODIZING_JOB_GATEWAY_KEY_FILE': self.key_file}
+        option = 'ANODIZING_AGV_TANK_STATIONS'
+        for invalid in ('[]', '{"3":1}', '{"3":4,"4":4}', '{"3":4,"3":5}', '{"17":4}', '{"3":true}'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, option):
+                IPCJobGateway.from_environment({**env, option: invalid})
+        with patch('backend.job_gateway.ipc_client.ssl.create_default_context'):
+            gateway = IPCJobGateway.from_environment({**env, option: '{"1":2,"2":3,"3":5}'})
+        monitor = GatewayAgvMonitor(gateway)
+        self.assertEqual(monitor.tank_stations, {1: 2, 2: 3, 3: 5})
+        status = {'device': {'connected': True, 'stale': False, 'status_age_s': .2, 'status': {
+            'current_station': 5, 'target_station': 3, 'mode': 2, 'max_stations': 10, 'station_arrival': True,
+            'stopped': True, 'actual_speed_m_h': 0, 'fault_code': 0, 'obstacle_stop': False,
+        }}}
+        feedback = gateway.agv_feedback(status)
+        self.assertEqual((feedback['tank'], feedback['targetTank']), (3, 2))
+
     def test_console_reads_only_reviewed_resources_and_filters_the_response(self):
         responses = {
             '/v1/health': reply({'build': 'fixture', 'protocol': 2, 'gateway_enabled': True,

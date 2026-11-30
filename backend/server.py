@@ -16,7 +16,8 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from .agv_client import AgvClient, ControllerUnavailable
 from .agv_module import AgvController
-from .job_gateway import GatewayAgvMonitor, IPCJobGateway, JobGatewayUnavailable, MockStationVisit, running_mock_ipc
+from .job_gateway import (GatewayAgvMonitor, IPCJobGateway, IPCStationVisitGateway, JobGatewayUnavailable,
+                          MockStationVisit, SupervisedStationVisit, running_mock_ipc)
 from .line import OperatorLine
 from .plc_module import DoorPilot, PLCMonitor, monitoring_status
 
@@ -33,7 +34,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, port, dist=DIST, recipe_path=None, agv_controller_port=None, tank_path=None, plc_monitor=None,
                  door_pilot=None, agv_controller=None, agv_api_only=False, job_gateway=None, mock_station_visit=None,
-                 station_visit_test=None):
+                 station_visit_test=None, supervised_station_visit=None):
         self.dist = dist
         self.agv_api_only = agv_api_only
         self.line = None if agv_api_only else OperatorLine(recipe_path=recipe_path, tank_path=tank_path)
@@ -44,6 +45,7 @@ class Server(ThreadingHTTPServer):
         self.job_gateway = job_gateway
         self.mock_station_visit = mock_station_visit
         self.station_visit_test = station_visit_test
+        self.supervised_station_visit = supervised_station_visit
         if mock_station_visit is not None:
             self.line.mode = 'manual'
             self.mock_commands = Lock()
@@ -53,7 +55,7 @@ class Server(ThreadingHTTPServer):
         self.hosts = {f'127.0.0.1:{actual_port}', f'localhost:{actual_port}'}
 
     def server_close(self):
-        for visit in (self.mock_station_visit, self.station_visit_test):
+        for visit in (self.mock_station_visit, self.station_visit_test, self.supervised_station_visit):
             if visit is not None:
                 visit.close()
         if isinstance(self.agv, AgvController):
@@ -61,12 +63,18 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
     def line_status(self, status, *, revalidate_plc=False):
+        if self.job_gateway is not None:
+            status['jobGatewayMode'] = 'read'
         if isinstance(self.agv, GatewayAgvMonitor):
             status['agvSource'] = 'ipc-gateway'
             status['agvTankStations'] = self.agv.tank_stations
         if self.station_visit_test is not None:
             status['stationVisitTest'] = self.station_visit_test.snapshot()
+        if self.supervised_station_visit is not None:
+            status['jobGatewayMode'] = 'supervised'
+            status['stationVisit'] = self.supervised_station_visit.snapshot()
         if self.mock_station_visit is not None:
+            status['jobGatewayMode'] = 'mock'
             visit = self.mock_station_visit.snapshot()
             job = visit['job'] or {}
             state, tank = job.get('state'), job.get('tank')
@@ -85,6 +93,14 @@ class Server(ThreadingHTTPServer):
         return result
 
     def line_command(self, body):
+        if body.get('action') == 'station-visit':
+            if set(body) != {'action', 'tank', 'confirmed'} or body.get('confirmed') is not True:
+                raise ValueError('Confirm the requested station visit.')
+            if self.supervised_station_visit is not None:
+                self.supervised_station_visit.start(body.get('tank'))
+                return self.line_status(self.line.snapshot())
+            if self.mock_station_visit is None:
+                raise ValueError('Live station visits are disabled in IPC status mode.')
         if body.get('action') == 'test-station-visit':
             if self.station_visit_test is None:
                 raise ValueError('The simulated station visit is unavailable.')
@@ -108,7 +124,7 @@ class Server(ThreadingHTTPServer):
                 raise ValueError('Use Manual to request the mock station visit.')
             if self.mock_station_visit.snapshot()['busy']:
                 raise ValueError('Wait for the mock station visit to finish.')
-            if action != 'move':
+            if action not in ('move', 'station-visit'):
                 return self.line.command(body)
             status = self.line.snapshot()
             if status['mode'] != 'manual':
@@ -260,13 +276,16 @@ def main():
     except (ValueError, OverflowError, ZoneInfoNotFoundError):
         parser.error('Check the supplier URL, API key and PLC timestamp settings.')
     gateway_mode = os.environ.get('ANODIZING_JOB_GATEWAY_MODE', 'read')
-    if gateway_mode not in ('read', 'mock'):
-        parser.error('ANODIZING_JOB_GATEWAY_MODE must be read or mock.')
+    if gateway_mode not in ('read', 'mock', 'supervised'):
+        parser.error('ANODIZING_JOB_GATEWAY_MODE must be read, mock or supervised.')
     if gateway_mode == 'mock' and (args.agv_api_only or plc_mode != 'simulation' or agv_mode != 'simulator'):
         parser.error('Use the operator console with simulated PLC and AGV links for the mock gateway demo.')
+    if gateway_mode == 'supervised' and (args.agv_api_only or agv_mode != 'ipc-gateway'):
+        parser.error('Supervised station visits require the IPC gateway AGV mode.')
     try:
-        job_gateway = (IPCJobGateway.from_environment(os.environ)
-                       if gateway_mode == 'read' and not args.agv_api_only else None)
+        gateway_client = IPCStationVisitGateway if gateway_mode == 'supervised' else IPCJobGateway
+        job_gateway = (gateway_client.from_environment(os.environ)
+                       if gateway_mode != 'mock' and not args.agv_api_only else None)
     except ValueError as error:
         parser.error(str(error))
     if agv_mode == 'ipc-gateway':
@@ -278,11 +297,20 @@ def main():
         pilot = None
         mock_visit = None
         station_visit_test = None
+        supervised_visit = None
         if gateway_mode == 'mock':
             job_gateway = stack.enter_context(running_mock_ipc())
             mock_visit = MockStationVisit(job_gateway)
         elif job_gateway is not None:
             station_visit_test = MockStationVisit(stack.enter_context(running_mock_ipc()), repeatable=True)
+        if gateway_mode == 'supervised':
+            try:
+                state.mkdir(parents=True, exist_ok=True)
+                owner = stack.enter_context((state / 'ipc-station-visit.lock').open('a'))
+                flock(owner, LOCK_EX | LOCK_NB)
+            except OSError:
+                parser.error('Could not obtain exclusive access for supervised station visits.')
+            supervised_visit = SupervisedStationVisit(job_gateway)
         if plc_mode == 'door-pilot':
             try:
                 state.mkdir(parents=True, exist_ok=True)
@@ -297,7 +325,8 @@ def main():
                                            tank_path=state / f'tanks-{args.port}.json',
                                            agv_controller=agv, plc_monitor=plc, door_pilot=pilot,
                                            agv_api_only=args.agv_api_only, job_gateway=job_gateway,
-                                           mock_station_visit=mock_visit, station_visit_test=station_visit_test))
+                                           mock_station_visit=mock_visit, station_visit_test=station_visit_test,
+                                           supervised_station_visit=supervised_visit))
         service = 'AGV API' if args.agv_api_only else f'Operator {plc_mode}'
         print(f'{service}: http://127.0.0.1:{args.port}/', flush=True)
         try:
