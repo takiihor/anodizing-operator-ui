@@ -190,8 +190,61 @@ class JobGatewayTest(unittest.TestCase):
                 urlopen(command, timeout=2)
             with refused.exception as error:
                 self.assertEqual(error.code, 400)
-                self.assertIn('read-only', json.load(error)['error'])
+                self.assertIn('read status or stop the AGV', json.load(error)['error'])
             self.assertEqual(connection.request.call_count, 5)
+
+    def test_stop_uses_the_pinned_ipc_api_without_a_lease_or_status_read(self):
+        gateway = self.client()
+        connection = Mock(spec=HTTPSConnection)
+
+        @contextmanager
+        def response():
+            yield reply({'stop_generation': 4, 'internal': 'omit-this-value'})
+
+        connection.getresponse.side_effect = response
+        with patch('backend.job_gateway.ipc_client.HTTPSConnection', return_value=connection) as transport, \
+                running_console(gateway, agv=GatewayAgvMonitor(gateway)) as (url, token):
+            endpoint = url + '/api/agv/command'
+            body = b'{"action":"stop"}'
+            headers = {'Content-Type': 'application/json'}
+            with self.assertRaises(HTTPError) as unauthorized:
+                urlopen(Request(endpoint, body, headers), timeout=2)
+            with unauthorized.exception as error:
+                self.assertEqual(error.code, 403)
+            transport.assert_not_called()
+
+            headers['X-Operator-Token'] = token
+            with urlopen(Request(endpoint, body, headers), timeout=2) as stopped:
+                receipt = json.load(stopped)
+                self.assertIs(receipt['accepted'], True)
+                self.assertRegex(receipt['stopId'], r'^stop-[0-9a-f]{32}$')
+
+        transport.assert_called_once_with('ipc.test', 18875, timeout=5, context=gateway.context)
+        connection.request.assert_called_once_with('POST', '/v1/stop', body=json.dumps({'stop_id': receipt['stopId']}).encode(), headers={
+            **gateway.headers, 'Content-Type': 'application/json',
+        })
+
+    def test_stop_confirmation_comes_from_the_matching_ipc_record(self):
+        gateway = self.client()
+        monitor = GatewayAgvMonitor(gateway)
+        stop = {'received': True, 'halt_attempted': True, 'confirmed': False, 'stop_id': 'stop-test', 'boot': 'private-boot'}
+        with patch.object(gateway, 'status', return_value={'stop': stop}):
+            self.assertEqual(monitor.status()['stop'], {'id': 'stop-test', 'confirmed': False})
+            stop['confirmed'] = True
+            self.assertEqual(monitor.status()['stop'], {'id': 'stop-test', 'confirmed': True})
+
+    def test_stop_transport_failure_cannot_look_like_acceptance(self):
+        gateway = self.client()
+        connection = Mock(spec=HTTPSConnection)
+        connection.getresponse.side_effect = TimeoutError('lost IPC receipt')
+        with patch('backend.job_gateway.ipc_client.HTTPSConnection', return_value=connection), \
+                running_console(gateway, agv=GatewayAgvMonitor(gateway)) as (url, token):
+            headers = {'Content-Type': 'application/json', 'X-Operator-Token': token}
+            with self.assertRaises(HTTPError) as unavailable:
+                urlopen(Request(url + '/api/agv/command', b'{"action":"stop"}', headers), timeout=2)
+            with unavailable.exception as error:
+                self.assertEqual(error.code, 503)
+                self.assertEqual(json.load(error), {'error': 'Could not complete IPC stop.'})
 
     def test_tls_failure_is_reported_without_connection_fallback(self):
         gateway = self.client()

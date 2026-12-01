@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
-from math import ceil, isclose
+from math import ceil, isclose, ulp
 from threading import Lock
 from time import monotonic
 from uuid import uuid4
@@ -31,6 +31,18 @@ FIELDS = {
 }
 SWING_TANKS = {3, 5, 10, 14}
 TIME_SCALE = 60
+AGV_CORNERS = ((7, 'lower'), (9, 'upper'))
+# Charging station 1 sits at the end of the track beyond tank #1, so the simulator
+# treats it as position 0 on the line.
+CHARGER = 0
+AGV_TRAVEL_UNITS_PER_SECOND = 112
+AGV_TURN_SECONDS = 0.8
+# Distances along the 1000 × 485 route in TrackMap.vue. The corner legs include
+# both straight sections on either side of the turn.
+AGV_ROW_SPACING = (935 - 265) / 6
+AGV_CORNER_DISTANCE = 205 + 137
+AGV_LEG_DISTANCES = (10, *((AGV_ROW_SPACING,) * 6), AGV_CORNER_DISTANCE, 110,
+                     AGV_CORNER_DISTANCE, *((AGV_ROW_SPACING,) * 6))
 LOW_WATER = 'Tank #1 low water level'
 MAX_RECIPE_STEPS = 64
 PART_LIMIT = 120
@@ -108,11 +120,18 @@ class OperatorLine:
             intended_time = target['plcTime']
             temperature = target['temperature']
             settings = self.settings[tank]
-            if settings['time'] != intended_time:
+            low, high = self.setup.limits(tank, 'time')
+            if not low <= intended_time <= high:
+                result.append(f'Tank #{tank} recipe time of {intended_time:g} s is outside the allowed range of {low:g}–{high:g} s.')
+            elif settings['time'] != intended_time:
                 result.append(f"Tank #{tank} time is {settings['time']:g} s. Recipe requires {intended_time} s.")
-            if temperature is not None and settings.get('temperature') != temperature:
-                result.append(f"Tank #{tank} temperature setting is {settings['temperature']:g} °C. "
-                              f"Recipe requires {temperature} °C.")
+            if temperature is not None:
+                low, high = self.setup.limits(tank, 'temperature')
+                if not low <= temperature <= high:
+                    result.append(f'Tank #{tank} recipe temperature of {temperature:g} °C is outside the allowed range of {low:g}–{high:g} °C.')
+                elif settings['temperature'] != temperature:
+                    result.append(f"Tank #{tank} temperature setting is {settings['temperature']:g} °C. "
+                                  f"Recipe requires {temperature} °C.")
         return result
 
     def advance(self, now):
@@ -142,8 +161,19 @@ class OperatorLine:
             else:
                 return
 
+    def travel_turns(self, tank):
+        forward = self.station < tank
+        lower, upper = sorted((self.station, tank))
+        corners = AGV_CORNERS if forward else reversed(AGV_CORNERS)
+        return [{'corner': corner, 'degrees': 90 if forward else -90}
+                for boundary, corner in corners if lower <= boundary < upper]
+
     def travel_duration(self, tank):
-        return max(1, abs(self.station - tank) * 0.4)
+        if tank == self.station:
+            return 1  # Reconfirm the last station after an interrupted move.
+        lower, upper = sorted((self.station, tank))
+        straight = sum(AGV_LEG_DISTANCES[lower:upper]) / AGV_TRAVEL_UNITS_PER_SECOND
+        return straight + len(self.travel_turns(tank)) * AGV_TURN_SECONDS
 
     def move(self, tank, now):
         self.destination = tank
@@ -231,14 +261,15 @@ class OperatorLine:
                         raise ValueError('Switch to Manual to operate tank controls.')
                     raise ValueError('Switch to Manual to change settings or move the AGV.')
                 tank = body.get('tank')
-                if type(tank) is not int or tank not in self.settings:
+                if type(tank) is not int or (tank not in self.settings and not (action == 'move' and tank == CHARGER)):
                     raise ValueError('Select a valid tank.')
                 if action == 'settings':
                     self.apply_settings(tank, body.get('values'))
                 elif action == 'tank-control':
                     self.apply_control(tank, body.get('control'), body.get('active'), now)
                 elif tank == self.station and self.station_confirmed:
-                    raise ValueError(f'The AGV is already at tank #{tank}.')
+                    place = 'Charging station 1' if tank == CHARGER else f'tank #{tank}'
+                    raise ValueError(f'The AGV is already at {place}.')
                 else:
                     self.move(tank, now)
             else:
@@ -248,6 +279,10 @@ class OperatorLine:
     def require_idle(self):
         if self.run == 'running' or self.travel_end is not None:
             raise ValueError('Wait for the current run or AGV move to finish.')
+
+    def recipe_library_selected(self):
+        with self.lock:
+            return deepcopy(self.recipe)
 
     def recipe_library(self):
         with self.lock:
@@ -372,7 +407,10 @@ class OperatorLine:
             name = TANK_NAMES[tank - 1]
             processing = self.processing_end if tank == self.station else None
             deadline = self.manual_cycles.get(tank, processing)
-            remaining = ceil((deadline - now) * TIME_SCALE) if deadline is not None else 0
+            # Adding a fractional dwell to the clock can round the deadline up by one ULP.
+            remaining = 0
+            if deadline is not None and deadline > now:
+                remaining = max(1, ceil((deadline - now - ulp(deadline)) * TIME_SCALE))
             equipment = self.equipment[tank]
             details = [{'label': 'Basket', 'value': 'Present' if processing is not None else 'Empty'}]
             if 'door' in equipment:
@@ -392,6 +430,7 @@ class OperatorLine:
                 'timer': remaining if available else None,
                 'timerDone': tank in self.completed_tanks,
                 'alarm': LOW_WATER if available and tank == 1 and self.low_water else None,
+                'alarmKnown': available,
                 'details': details,
                 'controls': [
                     {'id': control, 'label': CONTROL_LABELS[control], 'active': active if available else None}
@@ -433,9 +472,9 @@ class OperatorLine:
             next_tank = steps[0]['tank']
         elif self.run == 'running' and self.step + 1 < len(steps):
             next_tank = steps[self.step + 1]['tank']
-        manual_travel = None
-        if self.mode == 'manual' and self.travel_end is not None:
-            manual_travel = {
+        travel = None
+        if self.travel_end is not None:
+            travel = {
                 'durationMs': self.travel_duration(self.destination) * 1000,
                 'remainingMs': (self.travel_end - now) * 1000,
             }
@@ -448,7 +487,10 @@ class OperatorLine:
                 'destination': self.destination,
                 'moving': self.travel_end is not None,
             },
-            'manualTravel': manual_travel,
+            'manualTravel': travel if self.mode == 'manual' else None,
+            'simulatedTravel': {
+                **travel, 'turnDurationMs': AGV_TURN_SECONDS * 1000, 'turns': self.travel_turns(self.destination),
+            } if travel is not None else None,
             'scenario': {'lowWater': self.low_water, 'timeScale': TIME_SCALE},
             'run': {
                 'state': self.run, 'step': self.step, 'nextTank': next_tank,

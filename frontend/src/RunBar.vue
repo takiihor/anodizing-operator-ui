@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { CHARGER, placeName } from './agvTravel'
 import type { Command, LineStatus } from './types'
 
 const props = defineProps<{
@@ -8,8 +9,13 @@ const props = defineProps<{
   busy: boolean
   disabled: boolean
   command: (action: Command) => Promise<boolean>
+  /** Live console only: show the live line or a simulated test run of the selected recipe. */
+  view?: 'live' | 'test'
+  testEstimate?: { processSeconds: number; travelSeconds: number } | null
+  testStart?: number | null
 }>()
-defineEmits<{ select: [id: number] }>()
+defineEmits<{ select: [id: number]; view: [view: 'live' | 'test'] }>()
+const testing = computed(() => props.view === 'test')
 
 const automatic = computed(() => props.status.mode === 'automatic')
 const run = computed(() => props.status.run)
@@ -70,6 +76,39 @@ const progress = computed(() => steps.value.map((step, index) => {
 }))
 const doneCount = computed(() => progress.value.filter(step => step.tone === 'done').length)
 
+/** What would stop the real run on the live line: setpoints that differ from the recipe, and alarms on its tanks. */
+const liveIssues = computed(() => {
+  if (!testing.value || !props.connected || props.status.plc.quality !== 'live') return null
+  const issues = new Map<string, string>()
+  for (const step of steps.value) {
+    const tank = props.status.tanks.find(item => item.id === step.tank)
+    if (!tank) continue
+    const time = tank.fields.find(field => field.key === 'time')?.value
+    const temperature = tank.fields.find(field => field.key === 'temperature')?.value
+    if (time !== step.plcTime) {
+      issues.set(`${tank.id}-time`, time == null ? `Tank #${tank.id} PLC time is unavailable`
+        : `Tank #${tank.id} PLC time is ${time} s. Recipe requires ${step.plcTime} s.`)
+    }
+    if (step.temperature !== null && temperature !== step.temperature) {
+      issues.set(`${tank.id}-temperature`, temperature == null ? `Tank #${tank.id} PLC temperature setting is unavailable`
+        : `Tank #${tank.id} PLC temperature setting is ${temperature} °C. Recipe requires ${step.temperature} °C.`)
+    }
+    if (tank.alarm) issues.set(`${tank.id}-alarm`, tank.alarm)
+    if (!tank.alarmKnown) issues.set(`${tank.id}-alarm-readback`, `Tank #${tank.id} alarm readings are incomplete`)
+  }
+  return [...issues.values()]
+})
+
+function duration(seconds: number) {
+  const total = Math.round(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total % 3600 / 60)
+  const rest = total % 60
+  if (hours) return `${hours} h ${minutes} min`
+  if (minutes) return rest ? `${minutes} min ${rest} s` : `${minutes} min`
+  return `${rest} s`
+}
+
 watch([strip, activeIndex, () => props.status.recipe.id, () => props.status.recipe.revision], ([list, index], previous) => {
   if (!list) return
   if (index === null) {
@@ -99,7 +138,7 @@ async function selectRecipe(event: Event) {
 </script>
 
 <template>
-  <section class="panel run-bar" :class="`tone-${runTone}`" aria-labelledby="run-title">
+  <section class="panel run-bar" :class="[`tone-${runTone}`, { 'is-test': testing }]" aria-labelledby="run-title">
     <div class="run-row">
       <div class="recipe-select-group">
         <label class="recipe-picker">
@@ -115,7 +154,12 @@ async function selectRecipe(event: Event) {
       </div>
 
       <div class="run-state">
-        <h2 id="run-title" class="eyebrow">{{ status.simulation ? 'Automatic run' : 'Line status' }}</h2>
+        <div v-if="view" class="run-view-switch" role="group" aria-label="Run page view">
+          <h2 id="run-title" class="sr-only">{{ testing ? 'Test run in simulation' : 'Live line status' }}</h2>
+          <button type="button" :aria-pressed="!testing" @click="$emit('view', 'live')">Live line</button>
+          <button type="button" class="is-test" :aria-pressed="testing" @click="$emit('view', 'test')">Test run · Simulation</button>
+        </div>
+        <h2 v-else id="run-title" class="eyebrow">{{ status.simulation ? 'Automatic run' : 'Line status' }}</h2>
         <p class="run-headline">
           <span class="run-status" :class="`tone-${runTone}`"><i aria-hidden="true"></i>{{ runLabel }}</span>
         </p>
@@ -129,7 +173,15 @@ async function selectRecipe(event: Event) {
             <span v-if="run.nextTank !== null"> · Next #{{ run.nextTank }}</span>
           </template>
           <template v-else-if="run.state === 'stopped' && run.step !== null">
-            Stopped during step {{ run.step + 1 }}. Starting again begins at step 1.
+            {{ testing ? 'Test stopped' : 'Stopped' }} during step {{ run.step + 1 }}. Starting again begins at step 1.
+          </template>
+          <template v-else-if="testing && run.state === 'complete'">
+            <strong>Test complete.</strong>
+            <template v-if="testEstimate"> Estimated real run {{ duration(testEstimate.processSeconds + testEstimate.travelSeconds) }}
+              ({{ duration(testEstimate.processSeconds) }} PLC timers, {{ duration(testEstimate.travelSeconds) }} AGV travel).</template>
+          </template>
+          <template v-else-if="testing">
+            {{ testStart == null ? `Starts at ${placeName(CHARGER)} using the simulator default.` : `Starts at ${placeName(testStart)}.` }}
           </template>
           <template v-else-if="run.blockers.length">{{ run.blockers.length }} {{ run.blockers.length === 1 ? 'issue' : 'issues' }} to resolve before starting</template>
           <template v-else-if="run.state === 'complete'">All {{ steps.length }} steps finished.</template>
@@ -144,14 +196,14 @@ async function selectRecipe(event: Event) {
           :disabled="disabled || !automatic || run.blockers.length > 0"
           :aria-describedby="blocked ? 'run-description run-blockers' : 'run-description'"
           @click="command({ action: 'start', recipeId: status.recipe.id, revision: status.recipe.revision })"
-        ><span class="play-mark" aria-hidden="true"></span>Start recipe</button>
+        ><span class="play-mark" aria-hidden="true"></span>{{ testing ? 'Start test run' : 'Start recipe' }}</button>
         <button
           type="button"
           class="button danger large"
           :disabled="busy || !connected || run.state !== 'running'"
           aria-describedby="run-description"
           @click="command({ action: 'stop' })"
-        ><span class="stop-mark" aria-hidden="true"></span>Stop recipe</button>
+        ><span class="stop-mark" aria-hidden="true"></span>{{ testing ? 'Stop test' : 'Stop recipe' }}</button>
       </div>
     </div>
 
@@ -169,6 +221,15 @@ async function selectRecipe(event: Event) {
         </button>
       </li>
     </ol>
+
+    <div v-if="testing" class="live-checks" :class="{ 'is-clear': liveIssues?.length === 0 }" role="status">
+      <strong v-if="liveIssues === null">Live line checks require fresh PLC readings.</strong>
+      <template v-else-if="liveIssues.length">
+        <strong>Check on the live line before running</strong>
+        <ul tabindex="0" aria-label="Live line issues"><li v-for="issue in liveIssues" :key="issue">{{ issue }}</li></ul>
+      </template>
+      <strong v-else>Live PLC setpoints match the recipe, and its tanks report no alarms.</strong>
+    </div>
 
     <div v-if="automatic && blocked && run.state !== 'running'" id="run-blockers" class="blockers">
       <strong class="blockers-title"><span class="alert-mark" aria-hidden="true">!</span>Resolve before starting</strong>

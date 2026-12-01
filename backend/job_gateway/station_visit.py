@@ -1,5 +1,6 @@
 """Submit and follow one supervised station visit while keeping its IPC lease alive."""
 
+from contextlib import contextmanager
 from math import ceil, isfinite
 from threading import Event, Lock, Thread
 from time import monotonic, time
@@ -7,6 +8,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from ..agv_module.driver import station_limit
+from ..line import CHARGER
 from .ipc_client import JobGatewayRefused, JobGatewayUnavailable
 from .mock_ipc import MOCK_STATIONS, MockIPCClient
 
@@ -15,6 +17,8 @@ ARM_TIMEOUT_SECONDS = 8
 JOB_TIMEOUT_SECONDS = 20
 SUPERVISED_ARM_TIMEOUT_SECONDS = 90
 SUPERVISED_JOB_TIMEOUT_SECONDS = 45
+# The IPC station of Charging station 1. Tank mappings never use it.
+CHARGING_STATION = 1
 
 
 class StationVisit:
@@ -28,14 +32,18 @@ class StationVisit:
         self._lock = Lock()
         self._closed = Event()
         self._worker = None
+        self._stop_requested = None
+        self._stops_in_progress = 0
         self._job = None
         self._arm_deadline = None
         self._arm_owner = None
 
     def start(self, tank):
         if type(tank) is not int or tank not in self.tanks:
-            raise ValueError('Choose a tank with a confirmed IPC station mapping.')
+            raise ValueError('Choose a tank or the charging station with a confirmed IPC station mapping.')
         with self._lock:
+            if self._stops_in_progress:
+                raise ValueError('Wait for the AGV Stop request to finish.')
             if self._closed.is_set() or (self._worker and self._worker.is_alive()):
                 raise ValueError('Wait for the current station visit to finish.')
             if self._job:
@@ -47,8 +55,22 @@ class StationVisit:
             job_id = f'visit-{uuid4().hex}'
             self._job = {'jobId': job_id, 'tank': tank, 'station': self.tanks[tank],
                          'state': 'claiming', 'message': None}
-            self._worker = Thread(target=self._visit, args=(job_id, self.tanks[tank]), daemon=True)
+            self._stop_requested = Event()
+            self._worker = Thread(target=self._visit, args=(job_id, self.tanks[tank], self._stop_requested), daemon=True)
             self._worker.start()
+
+    @contextmanager
+    def stopping(self):
+        """Cancel pending work and prevent new visits while the priority Stop is sent."""
+        with self._lock:
+            self._stops_in_progress += 1
+            if self._stop_requested is not None:
+                self._stop_requested.set()
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._stops_in_progress -= 1
 
     def snapshot(self):
         with self._lock:
@@ -97,27 +119,41 @@ class StationVisit:
             minimum = 'above' if isolated else 'at least'
             raise JobGatewayRefused(f'The AGV battery must be {minimum} {floor:g}% for this visit.')
 
-    def _visit(self, job_id, station):
+    def _visit(self, job_id, station, stop_requested):
         lease = None
         submitted = settled = False
         next_heartbeat = 0
         heartbeat_sequence = 0
 
         def read_status(query=''):
-            nonlocal next_heartbeat, heartbeat_sequence
+            nonlocal lease, next_heartbeat, heartbeat_sequence
             now = monotonic()
-            if now >= next_heartbeat:
+            # Stop can revoke the lease. The job result remains readable by ID.
+            if now >= next_heartbeat and not stop_requested.is_set():
                 heartbeat_sequence += 1
-                heartbeat = self.gateway.request('POST', 'heartbeat', {
-                    'lease_id': lease, 'sequence': heartbeat_sequence,
-                })
-                if heartbeat.get('lease_valid') is not True or heartbeat.get('boot') != boot:
-                    raise JobGatewayUnavailable('The IPC lease changed.')
+                try:
+                    heartbeat = self.gateway.request('POST', 'heartbeat', {
+                        'lease_id': lease, 'sequence': heartbeat_sequence,
+                    })
+                    if heartbeat.get('lease_valid') is not True or heartbeat.get('boot') != boot:
+                        raise JobGatewayUnavailable('The IPC lease changed.')
+                except (JobGatewayUnavailable, JobGatewayRefused):
+                    if not stop_requested.is_set():
+                        raise
                 next_heartbeat = now + HEARTBEAT_SECONDS
             status = self.gateway.request('GET', 'status' + query)
             if status.get('boot') != boot:
                 raise JobGatewayUnavailable('The IPC restarted.')
+            if stop_requested.is_set() and status.get('lease_valid') is False:
+                lease = None
             return status
+
+        def armed_for_owner(status):
+            if (status.get('owner') != owner or status.get('lease_valid') is not True
+                    or status.get('stop_generation') != generation or status.get('recovery_required') is not False
+                    or status.get('active_job_id') is not None or status.get('module_attestation_expired') is not False):
+                raise JobGatewayRefused('The IPC control state changed before submission.')
+            return status.get('armed') is True and status.get('armed_for') == owner
 
         try:
             health = self.gateway.health()
@@ -135,7 +171,7 @@ class StationVisit:
             elif health.get('motion_enabled') is not True:
                 raise JobGatewayRefused('Use the loopback mock IPC with station visits enabled.')
 
-            if self._closed.is_set():
+            if self._closed.is_set() or stop_requested.is_set():
                 return
             claim = self.gateway.request('POST', 'claim', {})
             owner, lease, boot, generation = (claim.get(key) for key in ('owner', 'lease_id', 'boot', 'stop_generation'))
@@ -145,27 +181,34 @@ class StationVisit:
 
             deadline = monotonic() + (SUPERVISED_ARM_TIMEOUT_SECONDS if self.supervised else ARM_TIMEOUT_SECONDS)
             self._update('waiting_for_arm', arm_deadline=deadline, arm_owner=owner)
-            while not self._closed.is_set() and monotonic() < deadline:
+            while not self._closed.is_set() and not stop_requested.is_set() and monotonic() < deadline:
                 status = read_status()
-                if (status.get('owner') != owner or status.get('lease_valid') is not True
-                        or status.get('stop_generation') != generation or status.get('recovery_required') is not False
-                        or status.get('active_job_id') is not None or status.get('module_attestation_expired') is not False):
-                    raise JobGatewayRefused('The IPC control state changed before submission.')
-                if status.get('armed') is True and status.get('armed_for') == owner:
-                    if self.supervised:
-                        attestation = status.get('module_attestation')
-                        if not isinstance(attestation, dict) or attestation.get('owner') != owner:
-                            raise JobGatewayRefused('The IPC did not confirm the on-site Arm for this module.')
-                        self._check_feedback(health, status, station)
+                if armed_for_owner(status):
                     break
                 self._closed.wait(.2)
             else:
+                if stop_requested.is_set():
+                    return
                 raise JobGatewayRefused('The IPC did not report Arm before the wait expired.')
 
-            if self._closed.is_set():
-                return
-            self._update('submitting')
-            submitted = True
+            if self.supervised and not stop_requested.is_set() and not self._closed.is_set():
+                health = self.gateway.health()
+                if health.get('boot') != boot or health.get('gateway_enabled') is not True:
+                    raise JobGatewayRefused('The IPC availability changed during approval.')
+                status = read_status()
+                attestation = status.get('module_attestation')
+                if not armed_for_owner(status) or not isinstance(attestation, dict) or attestation.get('owner') != owner:
+                    raise JobGatewayRefused('The IPC did not confirm the on-site Arm for this module.')
+                self._check_feedback(health, status, station)
+
+            with self._lock:
+                if self._closed.is_set() or stop_requested.is_set():
+                    return
+                if monotonic() >= deadline:
+                    raise JobGatewayRefused('The approval wait expired before the visit could be submitted.')
+                submitted = True
+                self._job.update(state='submitting', message=None)
+                self._arm_deadline = self._arm_owner = None
             try:
                 self.gateway.request('POST', 'submit', {
                     'lease_id': lease, 'stop_generation': generation, 'job_id': job_id,
@@ -215,6 +258,8 @@ class StationVisit:
                 state = 'unknown'
             self._update(state, str(error))
         finally:
+            if stop_requested.is_set() and not submitted:
+                self._update('cancelled', 'AGV Stop cancelled this visit before submission.')
             if isinstance(lease, str) and lease and (not submitted or settled):
                 try:
                     self.gateway.request('POST', 'release', {'lease_id': lease})
@@ -229,5 +274,10 @@ class MockStationVisit(StationVisit):
 
 
 class SupervisedStationVisit(StationVisit):
+    """Supervised visits to the mapped tanks and to Charging station 1 (IPC Station 1).
+
+    A charger visit runs the same preflight, on-site Arm and arrival checks as a tank visit.
+    """
+
     def __init__(self, gateway):
-        super().__init__(gateway, tanks=gateway.tank_stations, supervised=True)
+        super().__init__(gateway, tanks={**gateway.tank_stations, CHARGER: CHARGING_STATION}, supervised=True)

@@ -20,13 +20,15 @@ from .job_gateway import (GatewayAgvMonitor, IPCJobGateway, IPCStationVisitGatew
                           MockStationVisit, SupervisedStationVisit, running_mock_ipc)
 from .line import OperatorLine
 from .plc_module import DoorPilot, PLCMonitor, monitoring_status
+from .recipe_test import RecipeTest
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'frontend' / 'dist'
 ASSET = re.compile(r'/assets/[A-Za-z0-9_-]+\.(js|css)')
 PAGES = ('/', '/manual', '/recipes', '/settings', '/agv')
 MIME = {'js': 'text/javascript; charset=utf-8', 'css': 'text/css; charset=utf-8'}
-MONITOR_ACTIONS = ('select-recipe', 'save-recipe', 'delete-recipe', 'tank-setup', 'tank-setup-default')
+RECIPE_ACTIONS = ('select-recipe', 'save-recipe', 'delete-recipe')
+MONITOR_ACTIONS = (*RECIPE_ACTIONS, 'tank-setup', 'tank-setup-default')
 
 
 class Server(ThreadingHTTPServer):
@@ -34,13 +36,17 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, port, dist=DIST, recipe_path=None, agv_controller_port=None, tank_path=None, plc_monitor=None,
                  door_pilot=None, agv_controller=None, agv_api_only=False, job_gateway=None, mock_station_visit=None,
-                 station_visit_test=None, supervised_station_visit=None):
+                 station_visit_test=None, supervised_station_visit=None, mode_peer_port=None):
         self.dist = dist
+        self.mode_peer_port = mode_peer_port
         self.agv_api_only = agv_api_only
         self.line = None if agv_api_only else OperatorLine(recipe_path=recipe_path, tank_path=tank_path)
         self.agv = agv_controller if agv_controller is not None else (
             AgvClient(agv_controller_port) if agv_controller_port is not None else AgvController())
         self.plc_monitor = plc_monitor
+        # A live console can test the selected recipe on a private simulator before running it.
+        self.recipe_test = RecipeTest() if plc_monitor is not None and not agv_api_only else None
+        self.recipe_commands = Lock()
         self.door_pilot = door_pilot
         self.job_gateway = job_gateway
         self.mock_station_visit = mock_station_visit
@@ -86,14 +92,24 @@ class Server(ThreadingHTTPServer):
             status['run']['blockers'] = ['The mock gateway demo runs Manual station visits.']
         if self.plc_monitor is None:
             return status
+        if self.recipe_test is not None:
+            status['recipeTest'] = self.recipe_test.snapshot()
         sample = self.plc_monitor.snapshot(revalidate=revalidate_plc)
         result = monitoring_status(status, sample)
         if self.door_pilot is not None:
             result['doorPilot'] = self.door_pilot.status(sample)
         return result
 
+    def agv_command(self, body):
+        visit = self.supervised_station_visit
+        if visit is not None and isinstance(self.agv, GatewayAgvMonitor) and body == {'action': 'stop'}:
+            with visit.stopping():
+                return self.agv.command(body)
+        return self.agv.command(body)
+
     def line_command(self, body):
-        if body.get('action') == 'station-visit':
+        action = body.get('action')
+        if action == 'station-visit':
             if set(body) != {'action', 'tank', 'confirmed'} or body.get('confirmed') is not True:
                 raise ValueError('Confirm the requested station visit.')
             if self.supervised_station_visit is not None:
@@ -101,20 +117,38 @@ class Server(ThreadingHTTPServer):
                 return self.line_status(self.line.snapshot())
             if self.mock_station_visit is None:
                 raise ValueError('Live station visits are disabled in IPC status mode.')
-        if body.get('action') == 'test-station-visit':
+        if action == 'recipe-test':
+            if self.recipe_test is None:
+                raise ValueError('Recipe test runs are available on the live console.')
+            with self.recipe_commands:
+                operation = body.get('operation')
+                if operation == 'start':
+                    self.recipe_test.start(self.line.recipe_library_selected(), body)
+                elif operation == 'stop':
+                    self.recipe_test.stop()
+                else:
+                    raise ValueError('Choose to start or stop the recipe test run.')
+            return self.line_status(self.line.snapshot())
+        if action == 'test-station-visit':
             if self.station_visit_test is None:
                 raise ValueError('The simulated station visit is unavailable.')
             self.station_visit_test.start(3)
             return self.line_status(self.line.snapshot())
         if self.mock_station_visit is not None:
             return self.line_status(self.mock_line_command(body))
-        if body.get('action') == 'plc-door':
+        if action == 'plc-door':
             if self.door_pilot is None:
                 raise ValueError('The PLC door pilot is disabled.')
             self.door_pilot.command(body)
             return self.line_status(self.line.snapshot())
-        if self.plc_monitor is not None and body.get('action') not in MONITOR_ACTIONS:
+        if self.plc_monitor is not None and action not in MONITOR_ACTIONS:
             raise ValueError('Line controls are disabled during PLC monitoring.')
+        if self.recipe_test is not None and action in RECIPE_ACTIONS:
+            with self.recipe_commands:
+                if self.recipe_test.running():
+                    raise ValueError('Stop the recipe test or wait for it to finish before changing recipes.')
+                status = self.line.command(body)
+            return self.line_status(status)
         return self.line_status(self.line.command(body))
 
     def mock_line_command(self, body):
@@ -201,6 +235,11 @@ class Handler(BaseHTTPRequestHandler):
         if path in PAGES:
             page = (self.server.dist / 'index.html').read_bytes()
             page = page.replace(b'__TOKEN__', self.server.token.encode())
+            if isinstance(self.server.agv, GatewayAgvMonitor):
+                page = page.replace(b'</head>', b'<meta name="operator-ipc-stop" content="enabled">\n</head>', 1)
+            if self.server.mode_peer_port is not None:
+                tag = f'<meta name="operator-mode-peer-port" content="{self.server.mode_peer_port}">'
+                page = page.replace(b'</head>', tag.encode() + b'\n</head>', 1)
             return self.reply(HTTPStatus.OK, page, 'text/html; charset=utf-8')
         if match := ASSET.fullmatch(path):
             asset = self.server.dist / path.lstrip('/')
@@ -227,10 +266,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Send a valid JSON request.') from error
             if not isinstance(body, dict):
                 raise ValueError('Send a JSON object.')
-            result = self.server.agv.command(body) if path == '/api/agv/command' else self.server.line_command(body)
+            result = self.server.agv_command(body) if path == '/api/agv/command' else self.server.line_command(body)
         except ValueError as error:
             return self.reply(HTTPStatus.BAD_REQUEST, {'error': str(error)})
-        except ControllerUnavailable as error:
+        except (ControllerUnavailable, JobGatewayUnavailable) as error:
             return self.reply(HTTPStatus.SERVICE_UNAVAILABLE, {'error': str(error)})
         except OSError as error:
             self.log_error('Could not save line data: %s', error)
@@ -241,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8871)
+    parser.add_argument('--mode-peer-port', type=int, default=os.environ.get('ANODIZING_OPERATOR_MODE_PEER_PORT'),
+                        help='Loopback port of the other console shown in the mode switch.')
     parser.add_argument('--agv-controller-port', type=int, default=os.environ.get('ANODIZING_AGV_CONTROLLER_PORT'),
                         help='Loopback or forwarded port for the ipc or legacy AGV backend.')
     parser.add_argument('--agv-mode', choices=('simulator', 'serial', 'wired', 'ipc', 'legacy', 'ipc-gateway'),
@@ -249,6 +290,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error('Port must be 1 to 65535.')
+    if args.mode_peer_port is not None and (not 1 <= args.mode_peer_port <= 65535 or args.mode_peer_port == args.port):
+        parser.error('The mode switch needs a different port from 1 to 65535.')
     controller_port = 8870 if args.agv_controller_port is None else args.agv_controller_port
     agv_mode = args.agv_mode or ('simulator' if args.agv_controller_port is None else 'legacy')
     if not 1 <= controller_port <= 65535:
@@ -326,7 +369,7 @@ def main():
                                            agv_controller=agv, plc_monitor=plc, door_pilot=pilot,
                                            agv_api_only=args.agv_api_only, job_gateway=job_gateway,
                                            mock_station_visit=mock_visit, station_visit_test=station_visit_test,
-                                           supervised_station_visit=supervised_visit))
+                                           supervised_station_visit=supervised_visit, mode_peer_port=args.mode_peer_port))
         service = 'AGV API' if args.agv_api_only else f'Operator {plc_mode}'
         print(f'{service}: http://127.0.0.1:{args.port}/', flush=True)
         try:

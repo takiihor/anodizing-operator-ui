@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { atChargingStation } from './agvTravel'
+import AgvMark from './AgvMark.vue'
+import ChargerMark from './ChargerMark.vue'
+import { atChargingStation, CHARGER_NAME } from './agvTravel'
 import type { GatewayAgvFeedback } from './types'
 
 const props = defineProps<{ device?: GatewayAgvFeedback | null; unavailable: boolean }>()
@@ -80,7 +82,7 @@ function valueFor({ field, unit }: SignalRow) {
   <section class="panel" aria-labelledby="agv-feedback-title">
     <div class="panel-heading">
       <div>
-        <h1 id="agv-feedback-title">AGV status</h1>
+        <h1 id="agv-feedback-title" class="heading-mark"><AgvMark label />AGV status</h1>
         <p role="status">{{ feedbackLabel }}<template v-if="device?.statusAge != null"> · Report age at last check {{ device.statusAge.toFixed(1) }} s</template></p>
       </div>
     </div>
@@ -92,7 +94,7 @@ function valueFor({ field, unit }: SignalRow) {
       </div>
       <div>
         <dt>Position</dt>
-        <dd>{{ atCharger ? 'Charging station' : device?.tank != null ? `Tank #${device.tank}` : device?.station != null ? `Station #${device.station}` : '—' }}</dd>
+        <dd class="heading-mark"><ChargerMark v-if="atCharger" active />{{ atCharger ? CHARGER_NAME : device?.tank != null ? `Tank #${device.tank}` : device?.station != null ? `Station #${device.station}` : '—' }}</dd>
         <small v-if="atCharger || device?.tank != null">Station #{{ device?.station }}</small>
       </div>
       <div><dt>Motion</dt><dd>{{ motionLabel }}</dd></div>

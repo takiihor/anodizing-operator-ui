@@ -51,6 +51,7 @@ export interface GatewayAgvFeedback {
 export interface GatewayAgvStatus {
   linkMode: 'ipc-gateway'
   device: GatewayAgvFeedback | null
+  stop?: { id: string; confirmed: boolean }
 }
 
 export type JobGatewayStatus = { configured: false } | {
@@ -69,7 +70,7 @@ export interface MockStationVisit {
     tank: number
     station: number
     state: 'claiming' | 'waiting_for_arm' | 'submitting' | 'checking' | 'accepted' | 'running'
-      | 'done' | 'stopped' | 'refused' | 'failed' | 'unknown'
+      | 'done' | 'stopped' | 'cancelled' | 'refused' | 'failed' | 'unknown'
     message: string | null
     arm?: { owner: string; remainingSeconds: number }
   } | null
@@ -134,6 +135,7 @@ export interface Tank {
     closeCommand: boolean | null
   } | null
   alarm: string | null
+  alarmKnown: boolean
   details: { label: string; value: string }[]
   fields: Field[]
   controls: TankControl[]
@@ -158,6 +160,24 @@ export interface Recipe extends RecipeSummary {
   steps: RecipeStep[]
 }
 
+/** A test run of the selected recipe on the live console's private simulator. */
+export interface RecipeTestStatus {
+  recipe: { id: string; revision: number; name: string } | null
+  startPosition?: number
+  estimate?: { processSeconds: number; travelSeconds: number }
+  run: LineStatus['run'] | null
+  agv?: LineStatus['agv']
+  simulatedTravel?: SimulatedTravel | null
+  timers?: Record<number, { timer: number | null; timerDone: boolean | null }>
+}
+
+export interface SimulatedTravel {
+  durationMs: number
+  remainingMs: number
+  turnDurationMs: number
+  turns: { corner: 'lower' | 'upper'; degrees: 90 | -90 }[]
+}
+
 export interface LineStatus {
   mode: Mode | null
   simulation: boolean
@@ -168,9 +188,11 @@ export interface LineStatus {
   agvTankStations?: Partial<Record<number, number>>
   agv: { station: number | null; stationConfirmed: boolean; destination: number | null; moving: boolean }
   manualTravel?: { durationMs: number; remainingMs: number } | null
+  simulatedTravel?: SimulatedTravel | null
   stationVisit?: MockStationVisit
   mockStationVisit?: MockStationVisit
   stationVisitTest?: MockStationVisit
+  recipeTest?: RecipeTestStatus
   scenario: { lowWater: boolean; timeScale: number } | null
   run: {
     state: 'idle' | 'running' | 'stopped' | 'complete'
@@ -193,6 +215,8 @@ export type Command =
   | { action: 'move'; tank: number }
   | { action: 'station-visit'; tank: number; confirmed: true }
   | { action: 'test-station-visit' }
+  | { action: 'recipe-test'; operation: 'start'; recipeId: string; revision: number; agvStart: number | null }
+  | { action: 'recipe-test'; operation: 'stop' }
   | { action: 'simulation'; lowWater: boolean; quality: Quality }
   | { action: 'select-recipe'; id: string }
   | { action: 'save-recipe'; id: string | null; revision: number | null; name: string; part: string; steps: RecipeStep[] }

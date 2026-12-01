@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 import ssl
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from ..agv_module.driver import ARGUMENTS, STATUS_FIELDS, arrived_station
 from ..line import TANK_NAMES
 
 MAX_REPLY_BYTES = 512 * 1024
 DEVICE_FRESH_SECONDS = 5
+STOP_TIMEOUT_SECONDS = 5
 # Station IDs confirmed against the physical line.
 TANK_STATIONS = {1: 2, 2: 3}
 STATUS_TEXT = {'header', 'command', 'checksum', 'fault_description'}
@@ -189,8 +191,14 @@ class IPCJobGateway(JobGatewayReads):
     def _get(self, resource):
         return self._request('GET', resource)
 
-    def _request(self, method, resource, body=None):
-        connection = HTTPSConnection(self.host, self.port, timeout=self.timeout, context=self.context)
+    def stop(self):
+        stop_id = f'stop-{uuid4().hex}'
+        self._request('POST', 'stop', {'stop_id': stop_id}, timeout=STOP_TIMEOUT_SECONDS)
+        return stop_id
+
+    def _request(self, method, resource, body=None, *, timeout=None):
+        connection = HTTPSConnection(self.host, self.port, timeout=self.timeout if timeout is None else timeout,
+                                     context=self.context)
         try:
             headers = self.headers if body is None else {**self.headers, 'Content-Type': 'application/json'}
             data = None if body is None else json.dumps(body, allow_nan=False).encode()
@@ -244,7 +252,14 @@ class GatewayAgvMonitor:
         self.tank_stations = gateway.tank_stations
 
     def status(self):
-        return {'linkMode': 'ipc-gateway', 'device': self.gateway.agv_feedback(self.gateway.status())}
+        status = self.gateway.status()
+        result = {'linkMode': 'ipc-gateway', 'device': self.gateway.agv_feedback(status)}
+        stop = status.get('stop')
+        if isinstance(stop, dict) and stop.get('received') is True and isinstance(stop.get('stop_id'), str):
+            result['stop'] = {'id': stop['stop_id'], 'confirmed': stop.get('confirmed') is True}
+        return result
 
-    def command(self, _body):
-        raise ValueError('IPC gateway AGV monitoring is read-only.')
+    def command(self, body):
+        if body != {'action': 'stop'}:
+            raise ValueError('Use this AGV link to read status or stop the AGV.')
+        return {'accepted': True, 'stopId': self.gateway.stop()}

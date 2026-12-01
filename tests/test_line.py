@@ -66,17 +66,67 @@ class OperatorLineTest(unittest.TestCase):
         self.command('mode', mode='manual')
         status = self.command('move', tank=12)
         self.assertEqual(status['agv'], {'station': 1, 'stationConfirmed': False, 'destination': 12, 'moving': True})
-        self.assertEqual(status['manualTravel'], {'durationMs': 4400, 'remainingMs': 4400})
-        self.now = 2.2
+        duration = status['manualTravel']['durationMs']
+        self.assertEqual(status['manualTravel']['remainingMs'], duration)
+        self.assertEqual(status['simulatedTravel']['turns'], [
+            {'corner': 'lower', 'degrees': 90}, {'corner': 'upper', 'degrees': 90},
+        ])
+        self.now = 3
         moving = self.line.snapshot()
-        self.assertEqual(moving['manualTravel'], {'durationMs': 4400, 'remainingMs': 2200})
+        self.assertEqual(moving['manualTravel']['durationMs'], duration)
+        self.assertAlmostEqual(moving['manualTravel']['remainingMs'], duration - 3000)
         self.assertFalse(moving['agv']['stationConfirmed'])
         with self.assertRaisesRegex(ValueError, 'current run or AGV'):
             self.command('mode', mode='automatic')
-        self.now = 10
+        self.now = duration / 1000 + 0.01
         arrived = self.line.snapshot()
         self.assertEqual(arrived['agv'], {'station': 12, 'stationConfirmed': True, 'destination': None, 'moving': False})
         self.assertIsNone(arrived['manualTravel'])
+        self.assertIsNone(arrived['simulatedTravel'])
+
+    def test_agv_parks_at_the_charging_station_and_leaves_it_for_a_run(self):
+        self.command('mode', mode='manual')
+        status = self.command('move', tank=0)
+        self.assertEqual(status['agv'], {'station': 1, 'stationConfirmed': False, 'destination': 0, 'moving': True})
+        self.assertEqual(status['simulatedTravel']['turns'], [])
+        self.assertAlmostEqual(status['simulatedTravel']['durationMs'], 10000 / 112)
+        self.now = 1
+        self.assertEqual(self.line.snapshot()['agv'],
+                         {'station': 0, 'stationConfirmed': True, 'destination': None, 'moving': False})
+        with self.assertRaisesRegex(ValueError, 'already at Charging station 1'):
+            self.command('move', tank=0)
+        for action, body in (('settings', {'values': {'time': 10}}),
+                             ('tank-control', {'control': 'cycle', 'active': True})):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'valid tank'):
+                self.command(action, tank=0, **body)
+
+        # A recipe started from the charger first drives to its opening tank.
+        self.command('simulation', quality='live', lowWater=False)
+        self.command('settings', tank=16, values={'time': 10})
+        self.command('mode', mode='automatic')
+        status = self.command('start')
+        self.assertEqual(status['agv']['destination'], 1)
+        self.assertEqual(status['run']['phase'], 'travel')
+
+    def test_simulated_corner_travel_reserves_time_for_each_direction(self):
+        self.command('mode', mode='manual')
+        straight_seconds = self.line.travel_duration(2)
+        corner_seconds = 342 / (670 / 6) * straight_seconds
+        for source, target, corner, degrees in ((7, 8, 'lower', 90), (9, 10, 'upper', 90),
+                                                (10, 9, 'upper', -90), (8, 7, 'lower', -90)):
+            with self.subTest(source=source, target=target):
+                if self.line.snapshot()['agv']['station'] != source:
+                    self.command('move', tank=source)
+                    self.now += 30
+                start = self.now
+                move = self.command('move', tank=target)
+                self.assertEqual(move['simulatedTravel']['turns'], [{'corner': corner, 'degrees': degrees}])
+                self.assertEqual(move['simulatedTravel']['turnDurationMs'], 800)
+                self.assertAlmostEqual(move['simulatedTravel']['durationMs'], (corner_seconds + 0.8) * 1000)
+                self.now = start + corner_seconds + 0.7
+                self.assertFalse(self.line.snapshot()['agv']['stationConfirmed'])
+                self.now = start + corner_seconds + 0.9
+                self.assertEqual(self.line.snapshot()['agv']['station'], target)
 
     def test_manual_controls_match_photographed_tank_panels(self):
         expected = [
@@ -141,6 +191,15 @@ class OperatorLineTest(unittest.TestCase):
         self.assertFalse(complete['tanks'][4]['controls'][0]['active'])
         self.assertEqual(complete['run']['blockers'], [])
 
+    def test_timer_does_not_round_above_the_configured_seconds_at_start(self):
+        self.now = 0.5
+        self.command('mode', mode='manual')
+        self.command('settings', tank=2, values={'time': 1})
+        tank = self.command('tank-control', tank=2, control='cycle', active=True)['tanks'][1]
+        self.assertEqual(tank['timer'], 1)
+        self.now = 0.6
+        self.assertTrue(self.line.snapshot()['tanks'][1]['timerDone'])
+
     def test_saved_recipes_and_selection_survive_restart_and_reset(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'recipes.json'
@@ -180,12 +239,13 @@ class OperatorLineTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'current run or AGV'):
             self.command('save-recipe', name='Other', steps=steps)
 
-        self.now = 5.4
+        round_trip_seconds = 2 * started['simulatedTravel']['durationMs'] / 1000
+        self.now = round_trip_seconds + 2.2
         processing = self.line.snapshot()
         self.assertEqual(processing['agv']['station'], 1)
         self.assertEqual(processing['run']['step'], 1)
         self.assertEqual(processing['run']['nextTank'], 1)
-        self.now = 7.4
+        self.now = round_trip_seconds + 4.2
         repeated = self.line.snapshot()
         self.assertEqual(repeated['run']['step'], 2)
         self.assertEqual(repeated['run']['phase'], 'dwell')
@@ -213,7 +273,7 @@ class OperatorLineTest(unittest.TestCase):
         self.prepare_automatic()
         self.command('start')
         destinations = []
-        for tick in range(600):
+        for tick in range(800):
             self.now = tick / 10
             status = self.line.snapshot()
             agv = status['agv']
@@ -291,6 +351,22 @@ class OperatorLineTest(unittest.TestCase):
         self.assertEqual([recipe['id'] for recipe in status['recipes']], ['line-test'])
         with self.assertRaisesRegex(ValueError, 'at least one'):
             self.command('delete-recipe', id='line-test', revision=1)
+
+    def test_run_checks_current_limits_for_previously_saved_recipes(self):
+        self.command('save-recipe', name='Ultrasonic clean', steps=[
+            {'tank': 1, 'temperature': 56, 'dwell': 120, 'plcTime': 120},
+        ])
+        self.command('simulation', quality='live', lowWater=False)
+        updated = self.command('tank-setup', tank=1, setup={'name': 'Ultrasonic clean', 'fields': {
+            'time': {'editable': True, 'min': 0, 'max': 100},
+            'temperature': {'editable': True, 'min': 60, 'max': 80},
+        }})
+        self.assertEqual(len(updated['run']['blockers']), 2)
+        self.assertIn('outside the allowed range', updated['run']['blockers'][1])
+        with self.assertRaisesRegex(ValueError, 'outside the allowed range'):
+            self.command('start')
+        self.command('tank-setup-default', tank=1)
+        self.assertEqual(self.command('start')['run']['state'], 'running')
 
     def test_tank_setup_renames_hides_and_limits_settings(self):
         with TemporaryDirectory() as directory:

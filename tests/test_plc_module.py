@@ -156,6 +156,46 @@ class PLCModuleTest(unittest.TestCase):
         self.assertEqual([path for _, path, _ in self.calls], ['/api/v1/tags/list', '/api/v1/tags/read'] * 3)
         self.assertEqual(self.writes, [])
 
+    def test_recipe_test_run_simulates_without_touching_the_plc_or_the_live_run(self):
+        with self.operator() as request:
+            status = request()
+            self.assertEqual(status['recipeTest'], {'recipe': None, 'run': None})
+            recipe = status['recipe']
+            other = request({'action': 'save-recipe', 'name': 'Second recipe', 'steps': recipe['steps']})['recipe']
+            request({'action': 'select-recipe', 'id': recipe['id']})
+            with self.assertRaises(HTTPError) as stale:
+                request({'action': 'recipe-test', 'operation': 'start', 'recipeId': recipe['id'],
+                         'revision': recipe['revision'] + 1, 'agvStart': None})
+            with stale.exception as response:
+                self.assertIn('changed', json.load(response)['error'])
+
+            started = request({'action': 'recipe-test', 'operation': 'start', 'recipeId': recipe['id'],
+                               'revision': recipe['revision'], 'agvStart': 0})
+            test = started['recipeTest']
+            self.assertEqual(test['recipe'], {key: recipe[key] for key in ('id', 'revision', 'name')})
+            self.assertEqual((test['run']['state'], test['run']['step'], test['startPosition']), ('running', 0, 0))
+            self.assertEqual(test['agv']['destination'], recipe['steps'][0]['tank'])
+            # The live line is untouched: no run, no AGV, PLC monitoring only.
+            self.assertEqual(started['run']['state'], 'idle')
+            self.assertFalse(started['simulation'])
+            self.assertIsNone(started['agv']['station'])
+            for command in (
+                {'action': 'select-recipe', 'id': other['id']},
+                {'action': 'save-recipe', **recipe, 'name': 'Renamed recipe'},
+                {'action': 'delete-recipe', 'id': recipe['id'], 'revision': recipe['revision']},
+            ):
+                with self.subTest(command=command['action']):
+                    with self.assertRaises(HTTPError) as rejected:
+                        request(command)
+                    with rejected.exception as response:
+                        self.assertEqual(response.code, 400)
+                        self.assertIn('Stop the recipe test', json.load(response)['error'])
+
+            stopped = request({'action': 'recipe-test', 'operation': 'stop'})
+            self.assertEqual(stopped['recipeTest']['run']['state'], 'stopped')
+            self.assertEqual(request({'action': 'select-recipe', 'id': other['id']})['recipe']['id'], other['id'])
+        self.assertEqual(self.writes, [])
+
     def test_projects_live_signals_and_rejects_line_commands(self):
         with self.operator() as request:
             status = request()
@@ -167,6 +207,8 @@ class PLCModuleTest(unittest.TestCase):
             self.assertEqual(tank1['fields'][0]['value'], 120)
             self.assertTrue(tank1['controls'][0]['active'])
             self.assertEqual(tank1['alarm'], 'Tank #1 low water level')
+            self.assertFalse(tank1['alarmKnown'])
+            self.assertTrue(status['tanks'][14]['alarmKnown'])
             self.assertEqual(tank1['doorSignals'], {'tagTank': 1, 'opened': False, 'closed': True,
                                                     'openCommand': False, 'closeCommand': False})
             self.assertIsNone(status['agv']['station'])

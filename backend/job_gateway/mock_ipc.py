@@ -87,6 +87,13 @@ class MockIPC:
                     return {'jobs': [self._public_job(job) for job in self.jobs.values()]}
                 raise ValueError('Unknown mock read.')
 
+            if url.path == '/v1/stop':
+                self.stop_generation += 1
+                if self.active_job_id is not None:
+                    self.jobs[self.active_job_id].update(state='done', outcome='stopped')
+                    self.active_job_id = None
+                self.lease = None
+                return {'stop_generation': self.stop_generation}
             if url.path == '/v1/claim':
                 if self.lease is not None:
                     raise ValueError('The mock AGV already has an owner.')
@@ -143,6 +150,11 @@ class MockIPCClient(JobGatewayReads):
 
     def _get(self, resource):
         return self.request('GET', resource)
+
+    def stop(self):
+        stop_id = f'stop-{uuid4().hex}'
+        self.request('POST', 'stop', {'stop_id': stop_id})
+        return stop_id
 
     def request(self, method, resource, body=None):
         connection = HTTPConnection('127.0.0.1', self.port, timeout=1)

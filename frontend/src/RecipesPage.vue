@@ -25,11 +25,13 @@ const props = defineProps<{
   connected: boolean
   disabled: boolean
   active: boolean
+  testRunning: boolean
   command: (action: Command) => Promise<boolean>
   loadLibrary: () => Promise<RecipeLibrary>
 }>()
 
 const library = ref<Recipe[]>([])
+const loading = ref(false)
 const loadError = ref('')
 const draft = ref<Draft>()
 const baseline = ref('')
@@ -40,7 +42,8 @@ const dirty = computed(() => draft.value !== undefined && snapshot(draft.value) 
 const inUse = computed(() => props.status.recipe.id)
 const totalProcess = computed(() => draft.value?.steps.reduce((sum, step) => sum + (step.dwell === '' ? 0 : Number(step.dwell)), 0) ?? 0)
 const atLimit = computed(() => (draft.value?.steps.length ?? 0) >= props.status.recipeStepLimit)
-const canSave = computed(() => !props.disabled && !!draft.value && !!draft.value.name.trim() && draft.value.steps.length > 0 && (dirty.value || draft.value.id === null))
+const editingDisabled = computed(() => props.disabled || loading.value)
+const canSave = computed(() => !editingDisabled.value && !!draft.value && !!draft.value.name.trim() && draft.value.steps.length > 0 && (dirty.value || draft.value.id === null))
 
 function snapshot(value: Draft) {
   return JSON.stringify({ ...value, steps: value.steps.map(({ key: _key, ...step }) => step) })
@@ -64,7 +67,7 @@ function edit(recipe: Recipe | null, copy = false) {
     steps,
   }
   draft.value = next
-  baseline.value = recipe && !copy ? snapshot(next) : ''
+  baseline.value = copy ? '' : snapshot(next)
 }
 
 function open(recipe: Recipe | null, copy = false) {
@@ -72,16 +75,20 @@ function open(recipe: Recipe | null, copy = false) {
   edit(recipe, copy)
 }
 
-async function reload(selectId?: string | null) {
+async function reload() {
+  if (loading.value) return
+  loading.value = true
   try {
     const data = await props.loadLibrary()
     library.value = data.recipes
     loadError.value = ''
-    const target = data.recipes.find(recipe => recipe.id === (selectId ?? draft.value?.id ?? data.selected))
+    const target = data.recipes.find(recipe => recipe.id === (draft.value?.id ?? data.selected))
       ?? data.recipes.find(recipe => recipe.id === data.selected)
     edit(target ?? null)
   } catch (failure) {
     loadError.value = failure instanceof Error ? failure.message : 'Could not load the saved recipes.'
+  } finally {
+    loading.value = false
   }
 }
 
@@ -99,7 +106,7 @@ function newStep(tank: number): DraftStep {
 }
 
 async function addStep(tank: number) {
-  if (!draft.value || atLimit.value || props.disabled) return
+  if (!draft.value || atLimit.value || editingDisabled.value) return
   draft.value.steps.push(newStep(tank))
   await nextTick()
   if (stepList.value) stepList.value.scrollTop = stepList.value.scrollHeight
@@ -181,9 +188,12 @@ onUnmounted(() => setUnsavedCheck(undefined))
         </div>
       </div>
       <div class="library-actions">
-        <button type="button" class="button primary full" :disabled="disabled" @click="open(null)">+ New recipe</button>
+        <button type="button" class="button primary full" :disabled="editingDisabled" @click="open(null)">+ New recipe</button>
       </div>
-      <p v-if="loadError" class="banner banner-alert">{{ loadError }}</p>
+      <div v-if="loadError" class="banner banner-alert">
+        <p role="status">{{ loadError }}</p>
+        <button type="button" class="button secondary" :disabled="loading" @click="confirmDiscard() && reload()">Retry loading recipes</button>
+      </div>
       <ul class="library-list">
         <li v-for="recipe in library" :key="recipe.id">
           <button
@@ -191,6 +201,7 @@ onUnmounted(() => setUnsavedCheck(undefined))
             class="library-item"
             :class="{ 'is-open': draft?.id === recipe.id }"
             :aria-current="draft?.id === recipe.id ? 'true' : undefined"
+            :disabled="loading"
             @click="open(recipe)"
           >
             <span class="library-name">{{ recipe.name }}</span>
@@ -208,18 +219,19 @@ onUnmounted(() => setUnsavedCheck(undefined))
           <h2 id="editor-title">{{ draft.name.trim() || 'Untitled recipe' }}</h2>
         </div>
         <div class="recipe-form-actions">
-          <button v-if="draft.id && draft.id !== inUse && !dirty" type="button" class="button secondary" :disabled="disabled" @click="use(library.find(item => item.id === draft!.id)!)">Select for Run</button>
-          <button v-if="draft.id" type="button" class="button ghost" :disabled="disabled" @click="open(library.find(item => item.id === draft!.id)!, true)">Duplicate</button>
-          <button v-if="draft.id" type="button" class="button ghost danger-text" :disabled="disabled || library.length < 2" :title="library.length < 2 ? 'Keep at least one recipe' : undefined" @click="remove">Delete</button>
-          <button v-if="dirty" type="button" class="button secondary" @click="edit(draft.id ? library.find(item => item.id === draft!.id) ?? null : null)">Undo changes</button>
+          <button v-if="draft.id && draft.id !== inUse && !dirty" type="button" class="button secondary" :disabled="editingDisabled" @click="use(library.find(item => item.id === draft!.id)!)">Select for Run</button>
+          <button v-if="draft.id" type="button" class="button ghost" :disabled="editingDisabled" @click="open(library.find(item => item.id === draft!.id)!, true)">Duplicate</button>
+          <button v-if="draft.id" type="button" class="button ghost danger-text" :disabled="editingDisabled || library.length < 2" :title="library.length < 2 ? 'Keep at least one recipe' : undefined" @click="remove">Delete</button>
+          <button v-if="dirty" type="button" class="button secondary" :disabled="loading" @click="edit(draft.id ? library.find(item => item.id === draft!.id) ?? null : null)">Undo changes</button>
           <button type="submit" class="button primary large" :disabled="!canSave">Save recipe</button>
         </div>
       </div>
 
       <p v-if="!connected" class="banner banner-alert" role="status">Line service disconnected. Reconnect to save.</p>
       <p v-else-if="active" class="banner banner-caution" role="status">A run or AGV move is in progress. You can review recipes, and save once it finishes.</p>
+      <p v-else-if="testRunning" class="banner banner-caution" role="status">Stop the recipe test on the Run page or wait for it to finish before changing recipes.</p>
 
-      <fieldset class="recipe-fields" :disabled="disabled">
+      <fieldset class="recipe-fields" :disabled="editingDisabled">
         <label class="field">
           <span>Recipe name</span>
           <input v-model="draft.name" maxlength="80" required placeholder="e.g. Clear anodize, 10 µm">
@@ -234,7 +246,7 @@ onUnmounted(() => setUnsavedCheck(undefined))
         <h3>Tank order <span class="muted">· {{ draft.steps.length }} {{ draft.steps.length === 1 ? 'step' : 'steps' }} · {{ duration(totalProcess) }} process time</span></h3>
         <span class="muted">Click tanks on the map to add steps.</span>
       </div>
-      <fieldset class="steps-fieldset" :disabled="disabled">
+      <fieldset class="steps-fieldset" :disabled="editingDisabled">
         <div v-if="draft.steps.length" ref="stepList" class="step-scroll" tabindex="0" aria-label="Recipe steps">
           <table class="recipe-edit-table">
             <thead>
@@ -294,7 +306,7 @@ onUnmounted(() => setUnsavedCheck(undefined))
       </fieldset>
       <p class="form-footnote">PLC time and temperature apply to every visit to the same tank. PLC time must be at least the process time.</p>
     </form>
-    <section v-else class="panel recipe-form recipe-empty">Loading recipes…</section>
+    <section v-else class="panel recipe-form recipe-empty">{{ loading ? 'Loading recipes…' : 'Choose a recipe to begin.' }}</section>
 
     <div class="recipe-side">
       <TrackMap
@@ -308,7 +320,7 @@ onUnmounted(() => setUnsavedCheck(undefined))
         @select="addStep"
       >
         <template #actions>
-          <button type="button" class="button ghost" :disabled="disabled || !draft?.steps.length" @click="draft?.steps.pop()">Undo last step</button>
+          <button type="button" class="button ghost" :disabled="editingDisabled || !draft?.steps.length" @click="draft?.steps.pop()">Undo last step</button>
         </template>
       </TrackMap>
       <section v-if="draft" class="panel route-summary" aria-label="Visit order">

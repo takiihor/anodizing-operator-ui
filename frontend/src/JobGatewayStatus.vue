@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { atChargingStation, CHARGER_NAME } from './agvTravel'
+import ChargerMark from './ChargerMark.vue'
 import type { GatewayAgvFeedback, JobGatewayStatus, MockStationVisit } from './types'
 import { useAgvFeedback } from './useAgvFeedback'
 
@@ -83,13 +85,13 @@ onUnmounted(() => {
       <div>
         <dt>Gateway</dt>
         <dd>{{ gateway.health.enabled ? 'Enabled' : 'Disabled' }}</dd>
-        <small>Motion {{ gateway.health.motionEnabled ? 'enabled' : 'disabled' }}</small>
       </div>
       <div v-if="!gateway.health.simulated">
         <dt>IPC to AGV</dt>
         <dd>{{ !agv ? 'No device feedback' : !agv.connected ? 'Disconnected' : agv.fresh ? 'Live feedback' : 'Status stale' }}</dd>
         <small v-if="agv?.fresh">
-          <template v-if="agv.tank != null">Tank #{{ agv.tank }} · </template>
+          <template v-if="atChargingStation(agv)"><ChargerMark active /> {{ CHARGER_NAME }} · </template>
+          <template v-else-if="agv.tank != null">Tank #{{ agv.tank }} · </template>
           <template v-if="agv.station !== null">Station #{{ agv.station }} · </template>
           {{ { moving: 'Moving', stopped: 'Stopped', unknown: 'Motion unknown' }[agv.motion] }}
         </small>

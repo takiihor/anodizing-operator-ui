@@ -69,18 +69,46 @@ h3 { font-size: .93rem; }
 
 /* ── Top bar ─────────────────────────────────────────────── */
 .top-bar { position: relative; z-index: 20; flex: none; background: var(--header); color: var(--header-ink); box-shadow: 0 1px 0 rgb(0 0 0 / .3); }
-.top-inner { min-height: 64px; padding: 8px 16px; display: flex; align-items: center; gap: 12px 24px; flex-wrap: wrap; }
-.agv-nav { color: var(--header-ink); font-size: .8rem; font-weight: 650; white-space: nowrap; text-underline-offset: 3px; }
+.top-bar.has-ipc-stop { position: sticky; top: 0; }
+/* One row, one height. The right-hand items have fixed sizes and are anchored to the right edge,
+ * so the bar keeps the same shape on the Simulation and Live AGV consoles and while connecting.
+ * brand · pages · (space) · AGV Stop (live only) · PLC / AGV / alarms · console */
+.top-inner { --tile-h: 58px; --tile-w: 156px; --console-w: 248px; --stop-w: 136px;
+  min-height: 74px; padding: 8px 16px; display: grid; align-items: center; column-gap: 10px; row-gap: 8px;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; grid-template-areas: "brand nav . stop status console"; }
+.brand { grid-area: brand; }
+.page-nav { grid-area: nav; }
+.top-status { grid-area: status; }
+.console-tile { grid-area: console; }
+.ipc-stop-button { grid-area: stop; }
 .brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; text-decoration: none; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
-.brand-mark { display: grid; place-content: center; gap: 3px; width: 32px; height: 32px; background: var(--accent); border-radius: 8px; }
+.brand-mark { display: grid; place-content: center; gap: 3px; width: 32px; height: 32px; flex: none; background: var(--accent); border-radius: 8px; }
 .brand-mark i { width: 15px; height: 2px; background: #fff; border-radius: 2px; }
 .brand-mark i:nth-child(2) { width: 10px; }
-.environment { text-decoration: none; display: inline-flex; align-items: center; gap: 7px; border: 1px solid #5b4a26; background: #2b2416; border-radius: 99px; color: #f6d9a1; padding: 4px 11px; font-size: .76rem; font-weight: 650; letter-spacing: .02em; }
-a.environment:hover { background: #3a301c; }
-.environment i { width: 7px; height: 7px; border-radius: 50%; background: #f2b13e; }
-.environment-monitor { color: #cbe3ff; background: #203753; border-color: #45658c; }
-.environment-modes { display: grid; justify-items: end; gap: 4px; }
-.environment-mode { padding-block: 2px; white-space: nowrap; }
+
+/* Console tile: which console this is (with the switch to its peer) and what it may control. */
+.console-tile { width: var(--console-w); height: var(--tile-h); overflow: hidden; display: grid; align-content: center; gap: 4px; padding: 5px 10px 6px; border-radius: var(--radius-sm); background: var(--header-2); border: 1px solid #323c4a; min-width: 0; }
+.console-tile.is-live { border-color: #6b5320; background: #2a2418; }
+.console-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.console-label { font-size: .66rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--header-muted); line-height: 1.2; }
+.console-tile small { color: var(--header-muted); font-size: .72rem; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.25em; }
+.console-tile.is-live small { color: #e7cf9f; }
+.console-name { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--header-ink); font-size: .92rem; font-weight: 700; line-height: 1.3; text-decoration: none; white-space: nowrap; }
+a.console-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+.console-dot { width: 8px; height: 8px; border-radius: 50%; background: #f2b13e; flex: none; }
+.console-tile:not(.is-live) .console-dot { background: #6aa5ff; }
+.console-tile:has(a.console-name) .console-dot { background: #f2b13e; }
+.console-mode-switch { display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: rgb(0 0 0 / .28); }
+.console-mode-switch :is(a, span) { display: inline-flex; align-items: center; min-height: 22px; padding: 1px 9px; border-radius: 4px; color: var(--header-muted); text-decoration: none; font-size: .78rem; font-weight: 700; white-space: nowrap; }
+.console-mode-switch a:hover { color: var(--header-ink); background: rgb(255 255 255 / .08); }
+.console-mode-switch [aria-current] { color: #193963; background: #d9e8ff; }
+.console-mode-switch .is-supervised[aria-current] { color: #372404; background: #ffd17c; }
+
+/* AGV Stop: the one control in the bar, full tile height and set apart in red. */
+.ipc-stop-button { width: var(--stop-w); height: var(--tile-h); display: inline-flex; align-items: center; justify-content: center; gap: 9px; padding: 0 18px; border: 2px solid #ff8a80; border-radius: var(--radius-sm); background: var(--alarm); color: #fff; font-size: 1rem; font-weight: 800; letter-spacing: .01em; white-space: nowrap; box-shadow: 0 0 0 3px rgb(195 38 29 / .25); }
+.ipc-stop-button:hover:not(:disabled) { background: var(--alarm-strong); }
+.ipc-stop-button:disabled { opacity: .7; cursor: progress; }
+.ipc-stop-button .stop-mark { width: 13px; height: 13px; }
 
 .page-nav { display: flex; gap: 4px; align-items: center; }
 .page-nav a { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 16px; border-radius: 8px; color: var(--header-muted); text-decoration: none; font-weight: 680; font-size: .95rem; white-space: nowrap; }
@@ -90,12 +118,14 @@ a.environment:hover { background: #3a301c; }
 .nav-mode { font-size: .62rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; padding: 1px 6px; border-radius: 99px; background: #1f5132; color: #b8f0cd; }
 .page-nav a.is-current .nav-mode { background: var(--run-soft); color: var(--run); }
 
-.top-status { display: flex; margin: 0 0 0 auto; gap: 6px; }
-.status-tile { min-width: 150px; padding: 6px 12px; border-radius: var(--radius-sm); background: var(--header-2); border: 1px solid #323c4a; display: grid; gap: 1px; --dot: #3ec27a; }
+.top-status { display: flex; margin: 0; gap: 6px; }
+.status-tile { width: var(--tile-w); min-width: 0; height: var(--tile-h); overflow: hidden; align-content: center; padding: 6px 12px; border-radius: var(--radius-sm); background: var(--header-2); border: 1px solid #323c4a; display: grid; gap: 1px; --dot: #3ec27a; }
 .status-tile dt { font-size: .66rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--header-muted); }
-.status-tile dd { margin: 0; display: grid; }
-.status-tile strong { display: flex; align-items: center; gap: 7px; font-size: .95rem; line-height: 1.3; white-space: nowrap; }
-.status-tile small { color: var(--header-muted); font-size: .72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.status-tile dd { margin: 0; display: grid; min-width: 0; }
+.status-tile strong { display: block; font-size: .95rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-tile strong > :is(.dot, .charger-mark) { display: inline-block; margin-right: 7px; vertical-align: -.05em; }
+.top-status.is-loading strong { color: var(--header-muted); }
+.status-tile small { color: var(--header-muted); font-size: .72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status-tile .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot); flex: none; }
 .status-tile.moving { --dot: #6aa5ff; }
 .status-tile.moving .dot { animation: pulse 1.2s ease-in-out infinite; }
@@ -177,8 +207,8 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 .recipe-picker { grid-area: picker; display: grid; gap: 4px; min-width: 0; }
 .recipe-picker > span { font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .recipe-picker select { font-weight: 650; font-size: 1rem; }
-.recipe-meta { grid-area: meta; color: var(--muted); font-size: .82rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recipe-meta a { color: var(--accent-strong); font-weight: 650; }
+.recipe-meta { grid-area: meta; color: var(--muted); font-size: .82rem; min-width: 0; }
+.recipe-meta a { color: var(--accent-strong); font-weight: 650; white-space: nowrap; }
 .recipe-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .recipe-select-group .recipe-actions { grid-area: actions; justify-content: end; }
 .recipe-select-group .button { min-height: 32px; padding: 4px 10px; font-size: .82rem; }
@@ -217,6 +247,20 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 .progress .has-issue button { border-color: var(--alarm); background: var(--alarm-soft); color: var(--alarm-strong); }
 .progress .has-issue .progress-step { color: var(--alarm-strong); }
 
+/* Run page test view (live console): a simulated run, styled so it cannot be mistaken for the live line. */
+.run-view-switch { display: inline-flex; gap: 2px; padding: 2px; margin-bottom: 4px; border-radius: 7px; background: var(--surface-3); border: 1px solid var(--border); }
+.run-view-switch button { min-height: 28px; padding: 3px 11px; border: 0; border-radius: 5px; background: none; color: var(--muted); font-size: .78rem; font-weight: 700; }
+.run-view-switch button:hover { color: var(--ink); }
+.run-view-switch button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.run-view-switch button.is-test[aria-pressed="true"] { background: var(--caution-soft); color: var(--caution); box-shadow: inset 0 0 0 1px var(--caution-line); }
+.run-bar.is-test { border-left-style: dashed; background: linear-gradient(var(--surface), var(--surface)) padding-box, repeating-linear-gradient(135deg, #f0cd8e 0 6px, transparent 6px 12px) border-box; }
+.run-bar.is-test .progress { background: #fffaf0; }
+.map-panel.is-test { border: 1.5px dashed var(--caution-line); }
+.map-panel.is-test .route-scroll { background: #fffaf0; }
+.live-checks { display: grid; gap: 4px; padding: 10px 18px 12px; border-top: 1px solid var(--caution-line); background: var(--caution-soft); color: var(--caution); font-size: .86rem; }
+.live-checks ul { margin: 0; padding-left: 20px; display: grid; gap: 2px; max-height: min(25vh, 10rem); overflow-y: auto; }
+.live-checks.is-clear { border-top-color: var(--run-line); background: var(--run-soft); color: var(--run); }
+
 .blockers { display: grid; gap: 6px; padding: 12px 18px 14px; border-top: 1px solid var(--alarm-line); background: var(--alarm-soft); color: var(--alarm-strong); font-size: .88rem; }
 .blockers-title { display: flex; align-items: center; gap: 8px; }
 .blockers ul { margin: 0; padding: 0 0 0 26px; display: grid; gap: 4px; }
@@ -238,7 +282,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 /* ── Line map ─────────────────────────────────────────────── */
 .route-scroll { margin: 0 14px 14px; overflow-x: auto; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); }
 .map-panel { display: flex; flex-direction: column; min-height: 0; }
-.diagram { position: relative; min-width: 880px; aspect-ratio: 1000 / 485; isolation: isolate; }
+.diagram { position: relative; min-width: 800px; aspect-ratio: 1000 / 485; isolation: isolate; }
 .diagram.is-pick .station { cursor: copy; }
 .diagram.is-pick .station-foot:not(.foot-alarm) { display: none; }
 .diagram.is-pick .station:hover { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -246,24 +290,33 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 .track-bed { fill: none; stroke: #dde3ea; stroke-width: 16; stroke-linecap: round; }
 .track-line { fill: none; stroke: #8e9bab; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 10 6; }
 .track-stops circle { fill: var(--surface); stroke: #8e9bab; stroke-width: 2; }
-.track-stops .charging-stop { stroke: var(--ink-2); }
-.track-stops .charging-stop.is-occupied { fill: var(--ink); }
 
-.charging-station { position: absolute; z-index: 1; display: inline-flex; align-items: center; gap: 7px; margin-top: 7px; padding: 2px 4px 2px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--ink-2); transform: translateX(-100%); white-space: nowrap; font-size: .74rem; font-weight: 700; line-height: 1.2; }
-.charging-vehicle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 3px; color: #fff; background: var(--ink); }
+/* Charging dock: a bolt tile at the end of the track. */
+.charger { position: absolute; z-index: 2; display: block; width: 2.5em; height: 2.5em; padding: 0; border: 0; transform: translate(-50%, -50%); background: none; color: inherit; font-size: .7rem; }
+button.charger { cursor: pointer; }
+button.charger:focus-visible { outline: none; }
+button.charger:focus-visible .charger-dock, .charger.is-selected .charger-dock { outline: 3px solid var(--accent); outline-offset: 3px; }
+.charger.is-destination:not(.is-selected) .charger-dock { outline: 2px dashed var(--accent); outline-offset: 3px; }
+button.charger:hover .charger-dock { border-color: var(--accent); transform: translateY(-1px); }
+.charger-dock { position: absolute; inset: 0; display: grid; place-items: center; border-radius: .6em; transition: border-color .12s, transform .12s; background: #fff6e0; border: 2px solid #e0a030; box-shadow: 0 1px 3px rgb(16 24 40 / .15); }
+.charger-dock svg { width: 1.55em; height: 1.55em; fill: #d18a00; }
+.charger.is-occupied .charger-dock { background: var(--run); border-color: var(--run); }
+.charger.is-charging .charger-dock { animation: charging 1.6s ease-out infinite; }
+.charger.is-occupied .charger-dock svg { fill: #fff; }
+@keyframes charging { 0% { box-shadow: 0 0 0 0 rgb(29 122 70 / .5); } 100% { box-shadow: 0 0 0 .9em rgb(29 122 70 / 0); } }
 
-.map-legend { position: absolute; left: 23%; right: 2%; top: 41%; height: 12%; z-index: 0; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 6px 18px; color: var(--muted); font-size: .74rem; pointer-events: none; }
+.map-legend { position: absolute; left: 23%; right: 2%; top: 37%; height: 21%; z-index: 0; display: flex; flex-wrap: wrap; align-content: center; justify-content: center; gap: 6px 18px; color: var(--muted); font-size: .74rem; pointer-events: none; }
 .map-legend span { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .legend-title { flex-basis: 100%; justify-content: center; font-size: .66rem; font-weight: 750; letter-spacing: .14em; text-transform: uppercase; color: #7a8696; }
 .key { width: 14px; height: 14px; display: inline-grid; place-items: center; flex: none; border-radius: 3px; font-style: normal; font-size: .62rem; font-weight: 800; }
 .key-recipe { background: var(--surface); border: 1.5px solid var(--ink-2); }
 .key-unused { background: repeating-linear-gradient(135deg, var(--surface-3) 0 3px, #dfe4ea 3px 5px); border: 1px dashed var(--border-strong); }
 .key-step { background: var(--ink); color: #fff; border-radius: 50%; }
-.key-agv { width: 18px; background: var(--ink); border-radius: 4px; }
+.key-agv { width: 22px; }
 .key-destination { border: 2px dashed var(--accent); border-radius: 50%; }
 .key-alarm { background: var(--alarm); color: #fff; border-radius: 50%; }
 
-.station { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 6px 7px 7px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--ink); border-radius: 9px; overflow: hidden; transition: border-color .12s, box-shadow .12s, transform .12s; }
+.station { position: absolute; z-index: 1; display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 6px 6px 7px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--ink); border-radius: 9px; overflow: hidden; transition: border-color .12s, box-shadow .12s, transform .12s; }
 .station:hover { border-color: var(--accent); transform: translateY(-1px); }
 .station.is-used { border-color: var(--ink-2); box-shadow: var(--shadow); }
 .station.is-unused { background: repeating-linear-gradient(135deg, var(--surface-3) 0 6px, #e4e8ed 6px 10px); border-style: dashed; color: var(--muted); }
@@ -280,19 +333,34 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 .step-chip.is-current { background: var(--run); }
 .step-chip.is-next { background: var(--accent); }
 .step-more { font-size: .64rem; font-weight: 700; color: var(--muted); align-self: center; }
-.station-name { font-size: .74rem; font-weight: 600; line-height: 1.15; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.station-name { font-size: .74rem; font-weight: 600; line-height: 1.15; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; letter-spacing: -.01em; hyphens: auto; overflow-wrap: anywhere; }
+.station-name.is-long { font-size: .66rem; }
 .station-foot { margin-top: auto; font-size: .78rem; font-weight: 700; font-variant-numeric: tabular-nums; border-radius: 4px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .foot-reading { color: var(--ink); }
 .foot-reading.is-stale { color: #8a94a2; font-style: italic; }
 .foot-current { background: var(--run); color: #fff; padding: 2px 5px; margin-inline: -2px; }
 .foot-next { background: var(--accent-soft); color: var(--accent-strong); padding: 2px 5px; margin-inline: -2px; }
-.foot-alarm { color: var(--alarm-strong); }
-.alarm-flag { position: absolute; right: 5px; bottom: 5px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 50%; background: var(--alarm); color: #fff; font-size: .72rem; font-weight: 800; animation: pulse 1s ease-in-out infinite; }
+.foot-alarm { display: flex; align-items: center; justify-content: space-between; gap: 4px; color: var(--alarm-strong); }
+.alarm-flag { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--alarm); color: #fff; font-size: .72rem; font-weight: 800; font-style: normal; animation: pulse 1s ease-in-out infinite; }
+.alarm-flag.is-corner { position: absolute; right: 5px; bottom: 5px; }
 
 .vehicle, .destination { position: absolute; z-index: 3; transform: translate(-50%, -50%); pointer-events: none; }
-.vehicle { display: inline-flex; align-items: center; gap: 5px; color: #fff; background: var(--ink); border: 2px solid var(--surface-2); font-size: .7rem; font-weight: 800; padding: 3px 8px; border-radius: 6px; letter-spacing: .04em; box-shadow: 0 2px 6px rgb(0 0 0 / .25); }
-.vehicle.is-moving { background: var(--accent); }
-.vehicle.is-unconfirmed { background: var(--surface); color: var(--ink-2); border: 2px dashed var(--ink-2); box-shadow: none; }
+/* The AGV is drawn from above: its body turns with the heading, so it visibly spins in
+ * place at the corners, while the label above it stays upright and readable.
+ * Sizes are in em so the whole marker scales with the map. */
+.vehicle { width: 0; height: 0; transform: none; font-size: .7rem; }
+.vehicle-body { position: absolute; left: -2.3em; top: -1.2em; width: 4.6em; height: 2.4em; border-radius: .6em; background: var(--ink); border: 2px solid var(--surface-2); box-shadow: 0 2px 6px rgb(0 0 0 / .25); transform: rotate(var(--vehicle-heading, 0deg)); transition: background-color .2s; }
+/* Drive wheels on both sides of the body. */
+.vehicle-body::before { content: ''; position: absolute; inset: -.3em .8em; border-block: .22em solid var(--ink-2); border-radius: .15em; }
+/* Front of the vehicle: a chevron pointing in the travel direction. */
+.vehicle-body.is-oriented::after { content: ''; position: absolute; right: .2em; top: 50%; margin-top: -.36em; border-block: .36em solid transparent; border-left: .45em solid rgb(255 255 255 / .85); }
+.vehicle-label { position: absolute; left: 0; top: 0; transform: translate(-50%, -50%); color: #fff; font-size: .78em; font-weight: 800; letter-spacing: .03em; line-height: 1; white-space: nowrap; }
+.vehicle.is-moving .vehicle-body { background: var(--accent); }
+.vehicle.is-unconfirmed .vehicle-body { background: var(--surface); border: 2px dashed var(--ink-2); box-shadow: none; }
+.vehicle.is-unconfirmed .vehicle-body.is-oriented::after { border-left-color: var(--ink-2); }
+.vehicle.is-unconfirmed .vehicle-label { color: var(--ink-2); }
+.vehicle-turn-label { position: absolute; z-index: 3; margin-inline-start: 3em; padding: 2px 6px; border: 1px solid var(--accent-line); border-radius: 4px; background: var(--accent-soft); color: var(--accent-strong); font-size: .74rem; font-weight: 750; white-space: nowrap; transform: translateY(-50%); pointer-events: none; }
+.vehicle-turn-label.is-neutral { border-color: var(--border-strong); background: var(--surface); color: var(--ink-2); }
 .vehicle-icon { display: inline-block; width: 11px; height: 8px; border: 1.5px solid currentColor; border-radius: 2px; }
 .destination { width: 26px; height: 26px; border: 2.5px dashed var(--accent); border-radius: 50%; background: var(--accent-soft); animation: spin 6s linear infinite; }
 @keyframes spin { to { transform: translate(-50%, -50%) rotate(360deg); } }
@@ -452,10 +520,12 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .toast { pointer-events: auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-radius: var(--radius-sm); font-weight: 600; font-size: .92rem; box-shadow: var(--shadow-raised); border: 1px solid; }
 .toast-alert { background: var(--alarm-soft); color: var(--alarm-strong); border-color: var(--alarm-line); }
 .toast-info { background: var(--ink); color: #fff; border-color: var(--ink); }
+.toast-success { background: var(--run-soft); color: #145a33; border-color: var(--run-line); }
 .toast-close { background: none; border: 0; color: inherit; font-size: 1rem; padding: 2px 6px; border-radius: 4px; }
 .toast-close:hover { background: rgb(0 0 0 / .08); }
 
 .agv-page { width: 100%; max-width: 900px; margin-inline: auto; }
+.agv-page .panel-heading h1 { font-size: 1.3rem; letter-spacing: -.02em; }
 .agv-controls .panel-heading { z-index: 1; background: var(--surface); border-radius: var(--radius) var(--radius) 0 0; }
 .agv-readings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; border-block: 1px solid var(--border); background: var(--surface-2); }
 .agv-readings > div { padding: 12px 18px; }
@@ -469,10 +539,12 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .agv-message { color: var(--muted); font-size: .88rem; }
 
 /* ── Fixed-screen layout ──────────────────────────────────────
- * On an operator screen (1280 × 720 and up, designed for 1920 × 1080) every page
- * fits the window. Only long lists scroll inside their own panel.
+ * On an operator screen (1280 × 820 and up, designed for 1920 × 1080) every page
+ * fits the window. Only long lists scroll inside their own panel. Shorter windows
+ * scroll the page instead, because squeezing the line map below ~800 px wide
+ * makes the tank labels unreadable.
  */
-@media (min-width: 1280px) and (min-height: 720px) {
+@media (min-width: 1280px) and (min-height: 820px) {
   .app-shell { height: 100dvh; overflow: hidden; }
   .run-page, .manual-page, .recipes-page, .settings-page { flex: 1; }
   .route-scroll { flex: 1; min-height: 0; overflow: hidden; container-type: size; display: grid; place-items: center; }
@@ -481,9 +553,10 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .station { padding: .6cqw .7cqw; }
   .station-number { font-size: max(1.2rem, 2.1cqw); }
   .station-name { font-size: max(.74rem, 1.1cqw); }
+  .station-name.is-long { font-size: max(.66rem, 1.05cqw); }
   .station-foot { font-size: max(.78rem, 1.25cqw); }
   .step-chip { min-width: max(18px, 1.9cqw); height: max(18px, 1.9cqw); font-size: max(.66rem, .95cqw); }
-  .vehicle { font-size: max(.7rem, 1cqw); }
+  .vehicle, .vehicle-turn-label, .charger { font-size: max(.7rem, 1cqw); }
   .map-legend { font-size: max(.74rem, .95cqw); }
   .page-agv { overflow-y: auto; }
   .agv-page { overflow-y: auto; }
@@ -491,29 +564,40 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 
 /* ── Smaller screens: the page scrolls and columns stack ──── */
 @media (max-width: 1600px) {
-  .status-tile { min-width: 0; }
-  .status-tile small { max-width: 150px; }
   .page-nav a { padding-inline: 12px; }
   .recipes-page { grid-template-columns: 250px minmax(0, 1fr) minmax(0, 1fr); }
   .settings-page { grid-template-columns: 300px minmax(0, 1fr) 340px; }
 }
+@media (max-width: 1760px) {
+  .brand > span:last-child { display: none; }
+  .nav-icon { display: none; }
+  .page-nav a { padding-inline: 12px; }
+}
 @media (max-width: 1440px) {
   .nav-icon { display: none; }
-  .status-tile:first-child small { display: none; }
   .run-page { grid-template-columns: minmax(0, 1fr) 380px; }
   .manual-page { grid-template-columns: minmax(0, 1fr) 400px; }
   .run-row { grid-template-columns: minmax(220px, 1fr) minmax(200px, 1fr) auto; gap: 12px 20px; }
   .run-actions .button { min-width: 130px; }
-  .recipes-page { grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
-  .recipes-page .recipe-side { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: none; }
+  /* The tank picker needs the full width, so it moves below the editor and the page scrolls. */
+  .recipes-page { grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(440px, 58dvh) auto; }
+  .recipes-page .recipe-side { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: none; }
+  .recipe-side .route-scroll { flex: none; height: auto; container-type: inline-size; }
+  .recipe-side .diagram { width: 100%; }
   .settings-page { grid-template-columns: 280px minmax(0, 1fr); }
   .settings-page .settings-side { grid-column: 1 / -1; flex-direction: row; }
   .settings-side > * { flex: 1; }
 }
-@media (max-width: 1279px), (max-height: 719px) {
-  .top-inner { flex-wrap: wrap; }
-  .top-status { margin-left: 0; order: 3; width: 100%; }
-  .top-status .status-tile { flex: 1 1 0; }
+@media (min-width: 1280px) and (max-width: 1440px) and (min-height: 820px) {
+  .page-recipes { overflow-y: auto; }
+  .recipes-page { flex: none !important; }
+}
+/* Narrower: pages, AGV Stop and console on the first row; the status tiles share a full second row. */
+@media (max-width: 1499px) {
+  .top-inner { grid-template-columns: auto auto minmax(0, 1fr) auto auto; grid-template-areas: "brand nav . stop console" "status status status status status"; }
+  .top-status .status-tile { width: auto; flex: 1 1 0; }
+}
+@media (max-width: 1279px) {
   .run-page, .manual-page, .recipes-page, .settings-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: none; }
   .run-page > *, .manual-page > * { grid-area: auto !important; }
   .recipes-page .recipe-side, .settings-page .settings-side { grid-template-columns: minmax(0, 1fr); flex-direction: column; }
@@ -528,12 +612,15 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .run-actions { padding-top: 12px; border-top: 1px solid var(--border); align-self: stretch; align-items: center; }
 }
 @media (max-width: 760px) {
-  .page-nav { order: 2; width: 100%; overflow-x: auto; }
+  .top-inner { --tile-h: 52px; --stop-w: 124px; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "brand . stop" "console console console" "nav nav nav" "status status status"; }
+  .brand { min-height: var(--tile-h); }
+  .brand > span:last-child { display: inline; }
+  .console-tile { width: auto; }
+  .page-nav { overflow-x: auto; }
   .page-nav a { flex: 1; justify-content: center; }
   .nav-mode { display: none; }
   .top-status { display: grid; grid-template-columns: 1fr 1fr; }
   .top-status .status-tile:last-child { grid-column: 1 / -1; }
-  .status-tile small { white-space: normal; max-width: none; }
   .run-row { grid-template-columns: 1fr; padding: 12px 14px; }
   .run-actions { display: grid; grid-template-columns: 1fr 1fr; }
   .run-actions .button { min-width: 0; padding-inline: 10px; }
@@ -562,3 +649,32 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 
 /* Scroll containers anchor their visually hidden labels, so those labels cannot stretch the window. */
 .step-scroll, .tank-panel, .library-list, .tank-list, .tank-setup, .settings-side, .route-chips, .page { position: relative; }
+
+/* ── AGV and charger icons ─────────────────────────────────
+ * Shared with the line map: the same AGV body and bolt dock appear in the
+ * navigation, status tile, legend and panels.
+ */
+.agv-mark { --agv-body: var(--ink); --agv-ink: #fff; --agv-wheel: var(--ink-2); --agv-stroke: none; height: 1.15em; width: auto; flex: none; vertical-align: -.2em; overflow: visible; }
+.agv-mark.tone-moving { --agv-body: var(--accent); }
+.agv-mark.tone-unconfirmed { --agv-body: var(--surface); --agv-ink: var(--ink-2); --agv-stroke: var(--ink-2); }
+.agv-mark.tone-light { --agv-body: #eef2f7; --agv-ink: var(--header); --agv-wheel: #8f9bab; }
+.agv-mark-wheels { fill: var(--agv-wheel); }
+.agv-mark-body { fill: var(--agv-body); stroke: var(--agv-stroke); stroke-width: 2; stroke-dasharray: 4 3; }
+.agv-mark-front { fill: var(--agv-ink); opacity: .85; }
+.agv-mark-text { fill: var(--agv-ink); font: 800 11px/1 Inter, "Segoe UI", system-ui, sans-serif; letter-spacing: .3px; }
+.charger-mark { height: 1.15em; width: 1.15em; flex: none; vertical-align: -.2em; }
+.charger-mark-tile { fill: #fff6e0; stroke: #e0a030; stroke-width: 2; }
+.charger-mark-bolt { fill: #d18a00; }
+.charger-mark.is-active .charger-mark-tile { fill: var(--run); stroke: var(--run); }
+.charger-mark.is-active .charger-mark-bolt { fill: #fff; }
+.nav-icon .agv-mark { height: .85em; vertical-align: -.05em; }
+.page-nav a:not(.is-current) .nav-icon .agv-mark { --agv-body: var(--header-muted); --agv-ink: var(--header); --agv-wheel: #6b7787; }
+.status-tile dt { display: flex; align-items: center; gap: 6px; }
+.status-tile dt .agv-mark { height: 1.35em; }
+.status-tile strong .charger-mark { height: 1.05em; width: 1.05em; vertical-align: -.15em; }
+.heading-mark { display: inline-flex; align-items: center; gap: .45em; }
+.heading-mark .agv-mark, .heading-mark .charger-mark { height: 1.25em; }
+.heading-mark .charger-mark { width: 1.25em; }
+.chip .agv-mark { height: 1em; }
+.chip-dark .agv-mark { --agv-body: #fff; --agv-ink: var(--ink); --agv-wheel: #b4bdc9; }
+.key .agv-mark, .key .charger-mark { height: 100%; width: auto; vertical-align: 0; }
