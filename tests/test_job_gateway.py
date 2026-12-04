@@ -47,6 +47,25 @@ class JobGatewayTest(unittest.TestCase):
         context.assert_called_once_with(cafile=self.cert_file)
         return gateway
 
+    def test_configured_tank_map_is_used_for_feedback_and_rejects_ambiguous_stations(self):
+        env = {'ANODIZING_JOB_GATEWAY_URL': 'https://ipc.test:18875',
+               'ANODIZING_JOB_GATEWAY_CERT_FILE': self.cert_file,
+               'ANODIZING_JOB_GATEWAY_KEY_FILE': self.key_file}
+        option = 'ANODIZING_AGV_TANK_STATIONS'
+        for invalid in ('[]', '{"3":1}', '{"3":4,"4":4}', '{"3":4,"3":5}', '{"17":4}', '{"3":true}'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, option):
+                IPCJobGateway.from_environment({**env, option: invalid})
+        with patch('backend.job_gateway.ipc_client.ssl.create_default_context'):
+            gateway = IPCJobGateway.from_environment({**env, option: '{"1":2,"2":3,"3":5}'})
+        monitor = GatewayAgvMonitor(gateway)
+        self.assertEqual(monitor.tank_stations, {1: 2, 2: 3, 3: 5})
+        status = {'device': {'connected': True, 'stale': False, 'status_age_s': .2, 'status': {
+            'current_station': 5, 'target_station': 3, 'mode': 2, 'max_stations': 10, 'station_arrival': True,
+            'stopped': True, 'actual_speed_m_h': 0, 'fault_code': 0, 'obstacle_stop': False,
+        }}}
+        feedback = gateway.agv_feedback(status)
+        self.assertEqual((feedback['tank'], feedback['targetTank']), (3, 2))
+
     def test_console_reads_only_reviewed_resources_and_filters_the_response(self):
         responses = {
             '/v1/health': reply({'build': 'fixture', 'protocol': 2, 'gateway_enabled': True,
@@ -92,7 +111,8 @@ class JobGatewayTest(unittest.TestCase):
             self.assertFalse(status['health']['motionEnabled'])
             self.assertEqual(status['status']['owner'], 'operator-ui')
             self.assertEqual(status['agv'], {'connected': False, 'fresh': False, 'statusAge': 1.2,
-                                             'station': None, 'motion': 'unknown', 'speed': None, 'fault': None})
+                                             'station': None, 'tank': None, 'arrived': False, 'targetStation': None,
+                                             'targetTank': None, 'motion': 'unknown', 'speed': None, 'fault': None, 'signals': {}})
             self.assertEqual(status['jobs'], [{'job_id': 'visit-1', 'type': 'station_visit', 'state': 'done'}])
             self.assertNotIn(b'read-test-key', raw)
             self.assertNotIn(b'omit-this-lease', raw)
@@ -107,7 +127,10 @@ class JobGatewayTest(unittest.TestCase):
     def test_agv_monitor_reads_the_ipc_and_rejects_commands(self):
         gateway = self.client()
         device = {'connected': True, 'stale': False, 'status_age_s': 0.7,
-                  'status': {'current_station': 2, 'stopped': True, 'actual_speed_m_h': 0, 'fault_code': 0}}
+                  'status': {'current_station': 2, 'target_station': 3, 'mode': 2, 'max_stations': 10, 'station_arrival': True,
+                             'stopped': True, 'actual_speed_m_h': 0, 'fault_code': 0, 'obstacle_stop': False,
+                             'battery_percent': 88, 'fault_description': 'No fault', 'checksum': 'A5',
+                             'private_metadata': 'omit-this-value'}}
         connection = Mock(spec=HTTPSConnection)
         with patch('backend.job_gateway.ipc_client.HTTPSConnection', return_value=connection), \
                 running_console(gateway, agv=GatewayAgvMonitor(gateway)) as (url, token):
@@ -119,23 +142,47 @@ class JobGatewayTest(unittest.TestCase):
 
             connection.getresponse.side_effect = response
             with urlopen(Request(url + '/api/line/status', headers=headers), timeout=2) as line:
-                self.assertEqual(json.load(line)['agvSource'], 'ipc-gateway')
+                payload = json.load(line)
+                self.assertEqual(payload['agvSource'], 'ipc-gateway')
+                self.assertEqual(payload['agvTankStations'], {'1': 2, '2': 3})
             connection.request.assert_not_called()
 
             status = url + '/api/agv/status'
             with urlopen(Request(status, headers=headers), timeout=2) as current:
-                self.assertEqual(json.load(current), {
-                    'linkMode': 'ipc-gateway',
-                    'device': {'connected': True, 'fresh': True, 'statusAge': 0.7,
-                               'station': 2, 'motion': 'stopped', 'speed': 0, 'fault': 0},
-                })
+                payload = json.load(current)
+                feedback = payload['device']
+                self.assertEqual(payload['linkMode'], 'ipc-gateway')
+                self.assertEqual((feedback['station'], feedback['tank'], feedback['arrived']), (2, 1, True))
+                self.assertEqual((feedback['targetStation'], feedback['targetTank']), (3, 2))
+                self.assertEqual((feedback['motion'], feedback['speed'], feedback['fault']), ('stopped', 0, 0))
+                self.assertEqual(feedback['signals']['battery_percent'], 88)
+                self.assertEqual(feedback['signals']['fault_description'], 'No fault')
+                self.assertNotIn('private_metadata', feedback['signals'])
             connection.request.assert_called_once_with('GET', '/v1/status', headers=gateway.headers)
+
+            device['status'].update(station_arrival=False, stopped=False, actual_speed_m_h=-640)
+            with urlopen(Request(status, headers=headers), timeout=2) as passing:
+                feedback = json.load(passing)['device']
+                self.assertIsNone(feedback['tank'])
+                self.assertEqual((feedback['motion'], feedback['speed'], feedback['targetTank']), ('moving', -640, 2))
+
+            device['status'].update(current_station=3, station_arrival=True, stopped=True, actual_speed_m_h=0)
+            with urlopen(Request(status, headers=headers), timeout=2) as tank2:
+                feedback = json.load(tank2)['device']
+                self.assertEqual((feedback['tank'], feedback['arrived']), (2, True))
+
+            device['status'].update(current_station=1, station_arrival=True)
+            with urlopen(Request(status, headers=headers), timeout=2) as unmapped:
+                feedback = json.load(unmapped)['device']
+                self.assertEqual(feedback['station'], 1)
+                self.assertIsNone(feedback['tank'])
 
             device['status_age_s'] = 6
             with urlopen(Request(status, headers=headers), timeout=2) as stale:
                 self.assertEqual(json.load(stale)['device'], {
                     'connected': True, 'fresh': False, 'statusAge': 6,
-                    'station': None, 'motion': 'unknown', 'speed': None, 'fault': None,
+                    'station': None, 'tank': None, 'arrived': False, 'targetStation': None, 'targetTank': None,
+                    'motion': 'unknown', 'speed': None, 'fault': None, 'signals': {},
                 })
 
             command = Request(url + '/api/agv/command', b'{"action":"forward"}', headers)
@@ -143,8 +190,61 @@ class JobGatewayTest(unittest.TestCase):
                 urlopen(command, timeout=2)
             with refused.exception as error:
                 self.assertEqual(error.code, 400)
-                self.assertIn('read-only', json.load(error)['error'])
-            self.assertEqual(connection.request.call_count, 2)
+                self.assertIn('read status or stop the AGV', json.load(error)['error'])
+            self.assertEqual(connection.request.call_count, 5)
+
+    def test_stop_uses_the_pinned_ipc_api_without_a_lease_or_status_read(self):
+        gateway = self.client()
+        connection = Mock(spec=HTTPSConnection)
+
+        @contextmanager
+        def response():
+            yield reply({'stop_generation': 4, 'internal': 'omit-this-value'})
+
+        connection.getresponse.side_effect = response
+        with patch('backend.job_gateway.ipc_client.HTTPSConnection', return_value=connection) as transport, \
+                running_console(gateway, agv=GatewayAgvMonitor(gateway)) as (url, token):
+            endpoint = url + '/api/agv/command'
+            body = b'{"action":"stop"}'
+            headers = {'Content-Type': 'application/json'}
+            with self.assertRaises(HTTPError) as unauthorized:
+                urlopen(Request(endpoint, body, headers), timeout=2)
+            with unauthorized.exception as error:
+                self.assertEqual(error.code, 403)
+            transport.assert_not_called()
+
+            headers['X-Operator-Token'] = token
+            with urlopen(Request(endpoint, body, headers), timeout=2) as stopped:
+                receipt = json.load(stopped)
+                self.assertIs(receipt['accepted'], True)
+                self.assertRegex(receipt['stopId'], r'^stop-[0-9a-f]{32}$')
+
+        transport.assert_called_once_with('ipc.test', 18875, timeout=5, context=gateway.context)
+        connection.request.assert_called_once_with('POST', '/v1/stop', body=json.dumps({'stop_id': receipt['stopId']}).encode(), headers={
+            **gateway.headers, 'Content-Type': 'application/json',
+        })
+
+    def test_stop_confirmation_comes_from_the_matching_ipc_record(self):
+        gateway = self.client()
+        monitor = GatewayAgvMonitor(gateway)
+        stop = {'received': True, 'halt_attempted': True, 'confirmed': False, 'stop_id': 'stop-test', 'boot': 'private-boot'}
+        with patch.object(gateway, 'status', return_value={'stop': stop}):
+            self.assertEqual(monitor.status()['stop'], {'id': 'stop-test', 'confirmed': False})
+            stop['confirmed'] = True
+            self.assertEqual(monitor.status()['stop'], {'id': 'stop-test', 'confirmed': True})
+
+    def test_stop_transport_failure_cannot_look_like_acceptance(self):
+        gateway = self.client()
+        connection = Mock(spec=HTTPSConnection)
+        connection.getresponse.side_effect = TimeoutError('lost IPC receipt')
+        with patch('backend.job_gateway.ipc_client.HTTPSConnection', return_value=connection), \
+                running_console(gateway, agv=GatewayAgvMonitor(gateway)) as (url, token):
+            headers = {'Content-Type': 'application/json', 'X-Operator-Token': token}
+            with self.assertRaises(HTTPError) as unavailable:
+                urlopen(Request(url + '/api/agv/command', b'{"action":"stop"}', headers), timeout=2)
+            with unavailable.exception as error:
+                self.assertEqual(error.code, 503)
+                self.assertEqual(json.load(error), {'error': 'Could not complete IPC stop.'})
 
     def test_tls_failure_is_reported_without_connection_fallback(self):
         gateway = self.client()

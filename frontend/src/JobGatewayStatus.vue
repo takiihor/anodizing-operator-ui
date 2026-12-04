@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { JobGatewayStatus, MockStationVisit } from './types'
+import { atChargingStation, CHARGER_NAME } from './agvTravel'
+import ChargerMark from './ChargerMark.vue'
+import type { GatewayAgvFeedback, JobGatewayStatus, MockStationVisit } from './types'
+import { useAgvFeedback } from './useAgvFeedback'
 
 const props = defineProps<{
   request: (signal: AbortSignal) => Promise<JobGatewayStatus>
+  liveAgv?: GatewayAgvFeedback | null
   stationVisit?: MockStationVisit
   testDisabled: boolean
 }>()
 defineEmits<{ testVisit: [] }>()
 const gateway = ref<JobGatewayStatus>()
+const { feedback: snapshotAgv, receive: receiveSnapshotAgv } = useAgvFeedback()
+const agv = computed(() => props.liveAgv === undefined ? snapshotAgv.value : props.liveAgv)
 const error = ref('')
 const checking = ref(false)
 const verified = ref(false)
@@ -29,12 +35,16 @@ async function refresh(checkCommunication = false) {
   request = controller
   checking.value = true
   try {
-    gateway.value = await props.request(AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
+    const result = await props.request(AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]))
+    if (controller.signal.aborted) return
+    gateway.value = result
+    receiveSnapshotAgv(result.configured ? result.agv : undefined)
     verified.value = gateway.value.configured && (checkCommunication || verified.value)
     error.value = ''
   } catch (failure) {
     if (controller.signal.aborted) return
     gateway.value = undefined
+    receiveSnapshotAgv(undefined)
     verified.value = false
     error.value = failure instanceof Error ? failure.message : 'Could not read the IPC job gateway.'
   } finally {
@@ -75,16 +85,17 @@ onUnmounted(() => {
       <div>
         <dt>Gateway</dt>
         <dd>{{ gateway.health.enabled ? 'Enabled' : 'Disabled' }}</dd>
-        <small>Motion {{ gateway.health.motionEnabled ? 'enabled' : 'disabled' }}</small>
       </div>
       <div v-if="!gateway.health.simulated">
         <dt>IPC to AGV</dt>
-        <dd>{{ !gateway.agv ? 'No device feedback' : !gateway.agv.connected ? 'Disconnected' : gateway.agv.fresh ? 'Live feedback' : 'Status stale' }}</dd>
-        <small v-if="gateway.agv?.fresh">
-          <template v-if="gateway.agv.station !== null">Station #{{ gateway.agv.station }} · </template>
-          {{ { moving: 'Moving', stopped: 'Stopped', unknown: 'Motion unknown' }[gateway.agv.motion] }}
+        <dd>{{ !agv ? 'No device feedback' : !agv.connected ? 'Disconnected' : agv.fresh ? 'Live feedback' : 'Status stale' }}</dd>
+        <small v-if="agv?.fresh">
+          <template v-if="atChargingStation(agv)"><ChargerMark active /> {{ CHARGER_NAME }} · </template>
+          <template v-else-if="agv.tank != null">Tank #{{ agv.tank }} · </template>
+          <template v-if="agv.station !== null">Station #{{ agv.station }} · </template>
+          {{ { moving: 'Moving', stopped: 'Stopped', unknown: 'Motion unknown' }[agv.motion] }}
         </small>
-        <small v-if="gateway.agv?.statusAge != null">Last report {{ gateway.agv.statusAge.toFixed(1) }} s ago</small>
+        <small v-if="agv?.statusAge != null">Report age at last check {{ agv.statusAge.toFixed(1) }} s</small>
       </div>
       <div>
         <dt>Owner</dt>

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { Command, DoorPilotAction, Field, LineStatus, Tank, TankControl } from './types'
+import AgvMark from './AgvMark.vue'
+import { placeName, visitLabel } from './agvTravel'
+import type { Command, DoorPilotAction, Field, LineStatus, MockStationVisit, Tank, TankControl } from './types'
 
 const props = defineProps<{
   tank: Tank
   status: LineStatus
   disabled: boolean
+  readOnlyPreview?: boolean
   showControls?: boolean
   checkPlc?: () => Promise<LineStatus['plc']>
 }>()
@@ -14,6 +17,10 @@ const draft = ref<Record<string, string | number>>({})
 const checkingPlc = ref(false)
 const plcCheckPassed = ref(false)
 const plcCheckMessage = ref('')
+const DOOR_SIGNAL_LABELS = {
+  opened: 'Door opened limit', closed: 'Door closed limit',
+  openCommand: 'Open door command', closeCommand: 'Close door command',
+}
 
 const fields = computed(() => props.tank.fields)
 const visits = computed(() => props.status.recipe.steps.flatMap((step, index) =>
@@ -28,16 +35,17 @@ const alarmActive = computed(() => Boolean(props.tank.alarm) && live.value)
 const hasTemperature = computed(() => fields.value.some(field => field.key === 'temperature'))
 const agvAtTank = computed(() => props.status.agv.stationConfirmed && props.status.agv.station === props.tank.id)
 const agvHeading = computed(() => props.status.agv.destination === props.tank.id)
+const ipcAgv = computed(() => props.status.agvSource === 'ipc-gateway')
+const ipcStation = computed(() => props.status.agvTankStations?.[props.tank.id])
 const mockVisit = computed(() => props.status.mockStationVisit)
-const mockJob = computed(() => mockVisit.value?.job?.tank === props.tank.id ? mockVisit.value.job : null)
-const mockJobLabel = computed(() => {
-  const state = mockJob.value?.state
-  if (!state) return 'Ready for a mock station visit'
-  return {
-    claiming: 'Requesting mock control', waiting_for_arm: 'Waiting for mock arm', submitting: 'Submitting station visit',
-    checking: 'Checking job status', accepted: 'Accepted', running: 'Moving', done: 'Arrived and stopped',
-    stopped: 'Stopped', refused: 'Refused', failed: 'Failed', unknown: 'Outcome unconfirmed',
-  }[state]
+const stationVisit = computed(() => props.status.stationVisit ?? mockVisit.value)
+const stationJob = computed(() => stationVisit.value?.job)
+const canRequestVisit = computed(() => !props.disabled && !agvAtTank.value && !!stationVisit.value?.tanks.includes(props.tank.id)
+  && !stationVisit.value.busy && stationJob.value?.state !== 'unknown' && (!mockVisit.value || manual.value))
+const visitTest = computed(() => props.status.stationVisitTest)
+const mockJob = computed(() => {
+  const job = visitTest.value?.job
+  return job?.tank === props.tank.id ? job : null
 })
 const doorPilot = computed(() => props.showControls && props.status.doorPilot?.tank === props.tank.id
   ? props.status.doorPilot : undefined)
@@ -100,6 +108,11 @@ function controlState(control: TankControl) {
   return control.active ? 'On' : 'Off'
 }
 
+function requestStationVisit() {
+  if (!canRequestVisit.value) return
+  emit('command', { action: 'station-visit', tank: props.tank.id, confirmed: true })
+}
+
 function sendDoor(operation: DoorPilotAction) {
   const pilot = doorPilot.value
   if (props.disabled || !live.value || !pilot?.revision || pilot.nextAction !== operation) return
@@ -138,10 +151,10 @@ function submit() {
       <h2 id="tank-title">{{ tank.name }}</h2>
       <div class="tank-chips">
         <span v-if="alarmActive" class="chip chip-alert">Alarm</span>
-        <span v-if="agvAtTank" class="chip chip-dark">AGV here</span>
-        <span v-else-if="agvHeading" class="chip chip-info">AGV on the way</span>
+        <span v-if="agvAtTank" class="chip chip-dark"><AgvMark />AGV here</span>
+        <span v-else-if="agvHeading" class="chip chip-info"><AgvMark tone="moving" />AGV on the way</span>
         <span v-if="visits.length" class="chip chip-info">{{ visits.length === 1 ? 'Step' : 'Steps' }} {{ visits.map(visit => visit.number).join(', ') }}</span>
-        <span v-else class="chip">Not in recipe</span>
+        <span v-else-if="!showControls" class="chip">Not in recipe</span>
       </div>
     </div>
 
@@ -170,25 +183,6 @@ function submit() {
         </div>
       </div>
 
-      <section v-if="manual && mockVisit?.tanks.includes(tank.id)" class="tank-controls" aria-labelledby="mock-visit-title">
-        <div class="settings-heading">
-          <h3 id="mock-visit-title">Station visit</h3>
-          <span class="plc-mode">Mock IPC</span>
-        </div>
-        <p class="hint" role="status">
-          <strong>{{ mockJobLabel }}</strong><template v-if="mockJob?.message"> · {{ mockJob.message }}</template>
-        </p>
-        <dl v-if="mockJob" class="status-list">
-          <div><dt>AGV station</dt><dd>{{ mockJob.station }}</dd></div>
-          <div><dt>Job ID</dt><dd class="mock-job-id">{{ mockJob.jobId }}</dd></div>
-        </dl>
-        <button type="button" class="button secondary full large"
-          :disabled="disabled || agvAtTank || mockVisit.busy || mockJob?.state === 'unknown'"
-          @click="$emit('command', { action: 'move', tank: tank.id })"
-        >{{ agvAtTank ? 'AGV is at this tank' : `Move AGV to tank #${tank.id}` }}</button>
-      </section>
-      <p v-else-if="manual && mockVisit" class="hint">Select Tank #3 to run the mock station visit.</p>
-
       <section v-if="checkPlc && !status.simulation" class="tank-controls" aria-label="PLC communication">
         <button type="button" class="button secondary full" :disabled="checkingPlc" @click="checkCommunication">
           {{ checkingPlc ? 'Checking PLC…' : 'Check PLC communication' }}
@@ -211,6 +205,68 @@ function submit() {
         </div>
         <button v-if="doorPilot.nextAction === 'clear'" type="button" class="button primary" :disabled="disabled || !live" @click="sendDoor('clear')">Clear PLC command</button>
         <button v-if="doorPilot.nextAction === 'resolve'" type="button" class="button secondary" :disabled="disabled || !live" @click="sendDoor('resolve')">Acknowledge after inspection</button>
+      </section>
+
+      <section v-if="showControls && tank.doorSignals" class="tank-controls" aria-labelledby="door-signals-title">
+        <div class="settings-heading">
+          <h3 id="door-signals-title">Door signals</h3>
+          <span v-if="tank.doorSignals.tagTank !== tank.id" class="plc-mode">PLC Tank {{ tank.doorSignals.tagTank }} tags</span>
+        </div>
+        <dl class="door-signal-grid" :class="{ 'is-stale': !live }">
+          <div v-for="(label, signal) in DOOR_SIGNAL_LABELS" :key="signal">
+            <dt>{{ label }}</dt>
+            <dd>{{ tank.doorSignals[signal] === null ? 'Unavailable' : tank.doorSignals[signal] ? 'On' : 'Off' }}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section v-if="showControls && (ipcAgv || mockVisit)" class="tank-controls" aria-labelledby="go-to-tank-title">
+        <div class="settings-heading">
+          <h3 id="go-to-tank-title">Go to Tank</h3>
+          <span v-if="mockVisit" class="plc-mode">Mock IPC</span>
+          <span v-else-if="ipcStation !== undefined" class="plc-mode">IPC Station #{{ ipcStation }}</span>
+        </div>
+        <button type="button" class="button secondary full" :disabled="!canRequestVisit" @click="requestStationVisit">
+          {{ agvAtTank ? 'AGV is at this tank' : `Go to Tank #${tank.id}` }}
+        </button>
+        <p v-if="readOnlyPreview" class="hint">Request moves from the console on the Operator PC.</p>
+        <p v-else-if="!stationVisit" class="hint">Move requests are disabled. Use AGV Stop in the top bar to stop the AGV.</p>
+        <p v-else-if="!stationVisit.tanks.includes(tank.id)" class="hint">
+          {{ mockVisit ? `Mock IPC serves tank #${mockVisit.tanks.join(', #')}.` : 'Station mapping pending.' }}
+        </p>
+        <p v-else-if="status.agv.moving && !stationVisit.busy" class="hint">Wait for the AGV to stop at a station.</p>
+        <p v-else-if="canRequestVisit && !mockVisit" class="hint">Review and Arm in the confirmation dialog.</p>
+        <p v-if="stationJob" class="hint" role="status">
+          <strong>{{ placeName(stationJob.tank) }} · {{ visitLabel(stationJob.state, !!mockVisit) }}</strong>
+          <template v-if="stationJob.message"> · {{ stationJob.message }}</template>
+          <template v-else-if="!mockVisit && stationJob.state === 'waiting_for_arm' && stationJob.arm">
+            · Approve for {{ stationJob.arm.owner }}.
+          </template>
+        </p>
+        <dl v-if="stationJob" class="status-list">
+          <div v-if="!mockVisit && stationJob.state === 'waiting_for_arm' && stationJob.arm">
+            <dt>Time left to approve the move</dt><dd>{{ stationJob.arm.remainingSeconds }} s</dd>
+          </div>
+          <div><dt>AGV station</dt><dd>{{ stationJob.station }}</dd></div>
+          <div><dt>Job ID</dt><dd class="mock-job-id">{{ stationJob.jobId }}</dd></div>
+        </dl>
+      </section>
+      <button
+        v-else-if="manual && !mockVisit"
+        type="button"
+        class="button secondary full large"
+        :disabled="disabled || agvAtTank"
+        @click="$emit('command', { action: 'move', tank: tank.id })"
+      >{{ agvAtTank ? 'AGV is at this tank' : `Move AGV to tank #${tank.id}` }}</button>
+
+      <section v-if="showControls && visitTest?.tanks.includes(tank.id)" class="tank-controls" aria-label="Simulated station visit">
+        <button type="button" class="button secondary full"
+          :disabled="disabled || visitTest.busy || mockJob?.state === 'unknown'"
+          @click="$emit('command', { action: 'test-station-visit' })"
+        >Test move to Tank #{{ tank.id }} (simulation)</button>
+        <p v-if="mockJob" class="hint" role="status">
+          {{ visitLabel(mockJob.state, true) }}<template v-if="mockJob.message"> · {{ mockJob.message }}</template>
+        </p>
       </section>
 
       <details v-if="tank.details.length" class="disclosure">
@@ -310,19 +366,17 @@ function submit() {
         </button>
       </form>
 
-      <button
-        v-if="manual && !mockVisit"
-        type="button"
-        class="button secondary full large"
-        :disabled="disabled || agvAtTank"
-        @click="$emit('command', { action: 'move', tank: tank.id })"
-      >{{ agvAtTank ? 'AGV is at this tank' : `Move AGV to tank #${tank.id}` }}</button>
-      <p v-else-if="!manual && status.simulation" class="hint">Open the <a href="/manual" data-nav="manual">Manual</a> page to change settings or move the AGV.</p>
+      <p v-if="!manual && status.simulation && !showControls" class="hint">Open the <a href="/manual" data-nav="manual">Manual</a> page to use manual controls.</p>
+      <p v-else-if="!manual && status.simulation" class="hint">Switch the line to Manual to use these tank controls.</p>
     </div>
   </section>
 </template>
 
 <style scoped>
 .mock-job-id { overflow-wrap: anywhere; text-align: right; }
-[aria-labelledby="mock-visit-title"] dt { flex: none; }
+[aria-labelledby="go-to-tank-title"] dt { flex: none; }
+.door-signal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.door-signal-grid dt { font-size: .78rem; color: var(--muted); }
+.door-signal-grid dd { margin: 2px 0 0; font-weight: 650; }
+.door-signal-grid.is-stale dd { color: var(--muted); }
 </style>

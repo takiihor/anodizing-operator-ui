@@ -35,19 +35,26 @@ Node.js 22.12+, npm, Bash, `curl`, `flock`, and `ss`.
 - Logs are in `.runtime/operator-PORT.log`. Saved recipes, the selected recipe,
   and tank setup are stored per port in `.runtime/` and survive restarts.
 
+For a workstation with both consoles, set `ANODIZING_OPERATOR_MODE_PEER_PORT`
+to the other console's loopback port. The top bar then shows **Simulation** and
+**Live AGV**, highlights the current console, and opens the same page
+in the other console. For an SSH proxy, set the page's
+`operator-mode-peer-port` metadata to the simulator port on the browser PC.
+
 ## Operator pages
 
 | Page | What you can do |
 | --- | --- |
-| **Run** | Select a recipe, start or stop it, and track visit order, the current tank, and the next tank. |
-| **Manual** | Select a tank to start or stop its cycle, use its equipment controls, edit PLC settings, or send the simulated AGV to it. |
+| **Run** | Select a recipe, start or stop it, and track visit order, the current tank, and the next tank. On a live console, use **Test run · Simulation** to try the selected recipe first. |
+| **Manual** | Select a tank to start or stop its cycle, use its equipment controls, edit PLC settings, or send the simulated AGV to it. Select **Charging station 1** to send the simulated AGV to the charger. |
 | **Recipes** | Create, edit, duplicate, or delete saved sequences. Click tanks in visit order and enter process times and setpoints. A sequence can visit a tank more than once. |
 | **Settings** | Rename tanks, choose which setpoints operators can edit, configure their limits, or simulate stale and unavailable PLC readings. |
 | **AGV jog** | Connect, check vehicle feedback, and use Forward, Reverse, Rotate, and Stop with a motion-capable link. |
 
 The **Tank controls** section follows the photographed pushbuttons for each tank.
-The door on physical tank #13 uses the supplier's `Tank12_Door…` tags, as
-confirmed on the line.
+**Door signals** in Manual shows the opened and closed limits and both command
+bits for tanks 1, 3, 5, 7, 10, 13, and 14. The door on physical tank #13 uses the
+supplier's `Tank12_Door…` tags, as confirmed on the line.
 
 ## Test from the console
 
@@ -55,9 +62,9 @@ confirmed on the line.
    and PLC reading. Compare the displayed tank status with the line.
 2. For the supervised Tank 1 pilot, follow the on-site procedure, select
    **Tank 1**, and use the available **Open door** or **Close door** action.
-3. In **AGV status** or **AGV jog**, click **Check IPC communication** and review **IPC to AGV**
-   for vehicle feedback. **Test move to Tank #3 (simulation)** runs an
-   isolated station visit and displays its result on the same page.
+3. In **AGV status** or **AGV jog**, click **Check IPC communication** and review
+   **IPC to AGV** for vehicle feedback. **Test move to Tank #3 (simulation)**
+   runs an isolated station visit from **AGV status** or **Manual → Tank #3**.
 
 ## Try the built-in recipe
 
@@ -70,6 +77,31 @@ confirmed on the line.
    tank #13.
 
 Use **Stop recipe** to end a run. Starting it again begins at step 1.
+
+The simulated AGV faces the higher tank numbers. It drives forward up the line
+and reverses back down it without turning around. The AGV moves at a constant
+speed between turns, so travel time follows track distance. At the right-angle
+corners between tanks 7 and 8 and between tanks 9 and 10, it stops and spins in place by
+90°: right when travelling toward higher tank numbers, and left in the reverse
+direction. The map shows the AGV's front, each spin, and when it is reversing.
+**Charging station 1** is the bolt icon at the end of the track beyond tank #1.
+It turns green while the AGV charges. Live consoles show its status from IPC
+Station 1, and the supervised mode can send the AGV there.
+The live IPC still sends a destination station. The AGV follows its learned
+magnetic track.
+
+## Test a recipe on the live console
+
+On a live (PLC monitor) console, the **Run** page has **Live line** and
+**Test run · Simulation**. A test run plays the selected recipe on a private
+simulator: the simulated AGV starts where the real AGV is, follows the route
+with its corner spins, and each step's PLC timer runs at 60× speed. Nothing is
+sent to the PLC or the AGV, and the live line's status is not changed.
+
+While testing, **Check on the live line before running** lists recipe tanks
+whose live PLC time or temperature differs from the recipe, and recipe tanks
+with active alarms. When the test completes, the Run page shows the estimated
+real run time, split into process time and AGV travel.
 
 ## Jog the AGV
 
@@ -110,10 +142,45 @@ certificate, and module key issued for the `read` scope.
 | `ANODIZING_JOB_GATEWAY_KEY_FILE` | Path to the module bearer key file outside the repository |
 
 Use `ANODIZING_AGV_MODE=ipc-gateway` in the deployment profile to show live AGV
-feedback in the header and **AGV status** page. Station numbers are the IDs
-reported by the IPC. This mode reads vehicle status and disables AGV commands.
+feedback in the header and **AGV status** page. IPC stations 2 and 3 map to
+physical tanks 1 and 2 after confirmed arrival. The map animates estimated
+travel between known tank positions and confirms the destination on arrival.
+Other stations retain their IPC labels until their mappings are verified.
+To commission more tanks, set `ANODIZING_AGV_TANK_STATIONS` in the Operator PC
+profile to a JSON object containing the full verified tank-to-station map.
+The default map is `{"1":2,"2":3}`. Station 1 is the charger. A new tank
+becomes available after its IPC station is learned, physically verified and
+included in the map.
+**AGV status** shows battery, speeds, station feedback, motion, sensors, faults,
+and the decoded frame details. The default `ANODIZING_JOB_GATEWAY_MODE=read`
+shows **AGV control · View & stop** in the top bar and disables **Go to Tank** in
+Manual.
 The **IPC Job Gateway** card reads `/v1/health`, `/v1/status`, and `/v1/jobs`.
 [IPC field results and API contract](PLC_AGV_COMMUNICATION_TEST.md#ipc-module-gateway-api--192168125118875)
+
+The `supervised` gateway mode shows **AGV control · Supervised moves** and is
+intended for an authorized commissioning session with a module key that has
+`read` and `jobs` scopes. It requires a confirmed tank mapping, the IPC's active
+supervised travel window, and fresh AGV feedback within the IPC's travel limits.
+**Go to Tank** claims the IPC lease and waits for an operator to Arm the module.
+On the production-line PC, set `ANODIZING_ONSITE_ARM=1` for the supervised
+Operator UI if the native Dev Console is available on its loopback port 8880.
+Open the Operator UI directly on loopback. The pending move shows its owner
+and confirmation deadline. From the e-stop, enter your operator name and the
+on-site Dev Console operator key, then complete the safety confirmation and
+select **Confirm and Arm**. The remote preview cannot submit this confirmation.
+The Operator UI submits one job and reports arrival when the IPC confirms a
+stopped hold at the selected station. An unconfirmed outcome blocks another
+request in the session.
+Select **Charging station 1** in Manual and use **Move AGV to charging station**
+to send the AGV to IPC Station 1 the same way. A charger visit uses the same
+travel window, feedback, battery and on-site Arm checks as a tank visit, and is
+refused when the AGV already reports Station 1.
+
+**AGV Stop** is available in the top bar in `read` and `supervised` gateway
+modes. It sends `POST /v1/stop` to the IPC with the existing module key, even
+while a visit is waiting for Arm or underway. The console reports confirmation
+when the IPC confirms the matching Stop request.
 
 ### Test a station visit with the mock Gateway
 
@@ -126,7 +193,7 @@ ANODIZING_PLC_MODE=simulation ANODIZING_AGV_MODE=simulator \
 ```
 
 Open [Manual on port 8874](http://127.0.0.1:8874/manual), select **Tank #3**,
-and press **Move AGV to tank #3**. The backend claims mock control, keeps its
+and press **Go to Tank #3**. The backend claims mock control, keeps its
 lease alive, and submits one `station_visit` after the mock reports armed.
 Follow the job ID and status in the tank panel. **Arrived and stopped** appears
 when the mock confirms the target station and stopped feedback. Restart the
@@ -183,5 +250,6 @@ show readback. Simulation and monitor modes can still be started separately.
 ```sh
 python3 -m unittest discover -s tests
 npm --prefix frontend ci
+npm --prefix frontend test
 npm --prefix frontend run build
 ```

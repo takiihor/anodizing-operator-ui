@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import AgvMark from './AgvMark.vue'
 import type { AgvAction, AgvAuthority, AgvStatus } from './types'
 
 const props = defineProps<{
@@ -150,7 +151,7 @@ onUnmounted(() => clearInterval(timer))
   <section class="panel agv-controls" aria-labelledby="agv-title">
       <div class="panel-heading">
         <div>
-          <h1 id="agv-title">AGV manual controls</h1>
+          <h1 id="agv-title" class="heading-mark"><AgvMark label />AGV manual controls</h1>
           <p>{{ linkLabel }}</p>
         </div>
         <button class="button danger large" type="button" :disabled="!link?.canStop || stopping" @click="send('stop')">

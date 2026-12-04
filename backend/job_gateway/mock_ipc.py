@@ -9,7 +9,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from .ipc_client import JobGatewayReads, JobGatewayUnavailable, MAX_REPLY_BYTES
+from .ipc_client import JobGatewayReads, JobGatewayRefused, JobGatewayUnavailable, MAX_REPLY_BYTES
 
 MOCK_OWNER = 'operator-ui'
 MOCK_STATIONS = {3: 3}
@@ -19,7 +19,7 @@ ACCEPTED_SECONDS = 0.9
 ARRIVAL_SECONDS = 3.8
 
 
-class MockGatewayRefused(ValueError):
+class MockGatewayRefused(JobGatewayRefused):
     """The mock rejected the request before accepting it."""
 
 
@@ -40,7 +40,7 @@ class MockIPC:
             return
         if now >= self.deadline:
             if self.active_job_id is not None:
-                self.jobs[self.active_job_id]['state'] = 'stopped'
+                self.jobs[self.active_job_id].update(state='done', outcome='stopped')
                 self.active_job_id = None
             self.lease = None
             return
@@ -48,7 +48,9 @@ class MockIPC:
             job = self.jobs[self.active_job_id]
             elapsed = now - job['accepted_at']
             if elapsed >= ARRIVAL_SECONDS:
-                job.update(state='done', result={'station': job['station'], 'stopped': True})
+                job.update(state='done', outcome='succeeded', result={'hold': {
+                    'location': 'station', 'station': job['station'], 'stopped': True,
+                }})
                 self.active_job_id = None
             elif elapsed >= ACCEPTED_SECONDS:
                 job['state'] = 'running'
@@ -76,7 +78,8 @@ class MockIPC:
             if method == 'GET':
                 if url.path == '/v1/health':
                     return {'build': 'operator-ui-mock', 'protocol': 2, 'boot': self.boot,
-                            'gateway_enabled': True, 'simulated': True, 'motion_enabled': True}
+                            'gateway_enabled': True, 'simulated': True, 'motion_enabled': True,
+                            'job_types': {'station_visit': 1}}
                 if url.path == '/v1/status':
                     job_id = parse_qs(url.query).get('job_id', [None])[0]
                     return self._status(now, job_id)
@@ -84,6 +87,13 @@ class MockIPC:
                     return {'jobs': [self._public_job(job) for job in self.jobs.values()]}
                 raise ValueError('Unknown mock read.')
 
+            if url.path == '/v1/stop':
+                self.stop_generation += 1
+                if self.active_job_id is not None:
+                    self.jobs[self.active_job_id].update(state='done', outcome='stopped')
+                    self.active_job_id = None
+                self.lease = None
+                return {'stop_generation': self.stop_generation}
             if url.path == '/v1/claim':
                 if self.lease is not None:
                     raise ValueError('The mock AGV already has an owner.')
@@ -140,6 +150,11 @@ class MockIPCClient(JobGatewayReads):
 
     def _get(self, resource):
         return self.request('GET', resource)
+
+    def stop(self):
+        stop_id = f'stop-{uuid4().hex}'
+        self.request('POST', 'stop', {'stop_id': stop_id})
+        return stop_id
 
     def request(self, method, resource, body=None):
         connection = HTTPConnection('127.0.0.1', self.port, timeout=1)
