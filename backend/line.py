@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
-from math import ceil, isclose
+from math import ceil, isclose, ulp
 from threading import Lock
 from time import monotonic
 from uuid import uuid4
@@ -45,6 +45,8 @@ AGV_LEG_DISTANCES = (10, *((AGV_ROW_SPACING,) * 6), AGV_CORNER_DISTANCE, 110,
                      AGV_CORNER_DISTANCE, *((AGV_ROW_SPACING,) * 6))
 LOW_WATER = 'Tank #1 low water level'
 MAX_RECIPE_STEPS = 64
+MAX_DRY_RUN_WAIT_SECONDS = 9999
+MAX_DRY_RUN_REPEATS = 9999
 PART_LIMIT = 120
 # Settings the PLC catalog provides for each tank.
 AVAILABLE = {
@@ -107,6 +109,8 @@ class OperatorLine:
         self.sample_plc(self.clock())
 
     def blockers(self):
+        if self.recipe.get('kind') == 'dry-run':
+            return ['Start this dry run from a supervised AGV console.']
         if self.quality != 'live':
             return ['PLC data is stale.' if self.quality == 'stale' else 'PLC data is unavailable.']
         result = []
@@ -120,11 +124,18 @@ class OperatorLine:
             intended_time = target['plcTime']
             temperature = target['temperature']
             settings = self.settings[tank]
-            if settings['time'] != intended_time:
+            low, high = self.setup.limits(tank, 'time')
+            if not low <= intended_time <= high:
+                result.append(f'Tank #{tank} recipe time of {intended_time:g} s is outside the allowed range of {low:g}–{high:g} s.')
+            elif settings['time'] != intended_time:
                 result.append(f"Tank #{tank} time is {settings['time']:g} s. Recipe requires {intended_time} s.")
-            if temperature is not None and settings.get('temperature') != temperature:
-                result.append(f"Tank #{tank} temperature setting is {settings['temperature']:g} °C. "
-                              f"Recipe requires {temperature} °C.")
+            if temperature is not None:
+                low, high = self.setup.limits(tank, 'temperature')
+                if not low <= temperature <= high:
+                    result.append(f'Tank #{tank} recipe temperature of {temperature:g} °C is outside the allowed range of {low:g}–{high:g} °C.')
+                elif settings['temperature'] != temperature:
+                    result.append(f"Tank #{tank} temperature setting is {settings['temperature']:g} °C. "
+                                  f"Recipe requires {temperature} °C.")
         return result
 
     def advance(self, now):
@@ -277,6 +288,18 @@ class OperatorLine:
         with self.lock:
             return deepcopy(self.recipe)
 
+    def recipe_for_production(self):
+        with self.lock:
+            recipe = deepcopy(self.recipe)
+            steps = recipe.get('steps')
+            if (recipe.get('kind', 'process') != 'process' or not isinstance(steps, list)
+                    or not 1 <= len(steps) <= MAX_RECIPE_STEPS
+                    or any(not isinstance(step, dict) or type(step.get('tank')) is not int
+                           or step['tank'] not in self.settings for step in steps)):
+                raise ValueError('Select a valid process recipe before starting production.')
+            recipe['steps'] = self.process_steps(steps)
+            return recipe
+
     def recipe_library(self):
         with self.lock:
             return {
@@ -328,11 +351,41 @@ class OperatorLine:
         steps = body.get('steps')
         if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_RECIPE_STEPS:
             raise ValueError(f'Add 1 to {MAX_RECIPE_STEPS} recipe steps.')
+        for index, step in enumerate(steps, 1):
+            if not isinstance(step, dict) or type(step.get('tank')) is not int or step['tank'] not in self.settings:
+                raise ValueError(f'Select a valid tank for step {index}.')
+
+        previous_kind = existing.get('kind', 'process') if existing else 'process'
+        kind = body.get('kind', previous_kind)
+        if kind not in ('process', 'dry-run'):
+            raise ValueError('Choose a Process or Dry run recipe.')
+        if existing and kind != previous_kind:
+            raise ValueError('Create a new recipe to use a different recipe type.')
+        recipe_id = recipe_id or uuid4().hex
+        recipe = {
+            'id': recipe_id, 'name': name,
+            'revision': existing['revision'] + 1 if existing else 1,
+            'part': part.strip(),
+            'date': datetime.now().date().isoformat(),
+        }
+        if kind == 'dry-run':
+            repeats = body.get('repeatCount')
+            if type(repeats) is not int or not 1 <= repeats <= MAX_DRY_RUN_REPEATS:
+                raise ValueError(f'Enter a pass count from 1 to {MAX_DRY_RUN_REPEATS}.')
+            for index, step in enumerate(steps, 1):
+                if (set(step) != {'tank', 'waitSeconds'} or type(step['waitSeconds']) is not int
+                        or not 0 <= step['waitSeconds'] <= MAX_DRY_RUN_WAIT_SECONDS):
+                    raise ValueError(f'Enter a whole-second wait from 0 to {MAX_DRY_RUN_WAIT_SECONDS} for stop {index}.')
+            recipe.update(kind=kind, repeatCount=repeats, steps=[dict(step) for step in steps])
+        else:
+            recipe['steps'] = self.process_steps(steps)
+        self.activate_recipe({**self.library.recipes, recipe_id: recipe}, recipe_id)
+
+    def process_steps(self, steps):
         targets = {}
         validated_steps = []
         for index, step in enumerate(steps, 1):
-            if not isinstance(step, dict) or type(tank := step.get('tank')) is not int or tank not in self.settings:
-                raise ValueError(f'Select a valid tank for step {index}.')
+            tank = step['tank']
             dwell, plc_time, temperature = step.get('dwell'), step.get('plcTime'), step.get('temperature')
             if (not valid_setting('time', dwell) or not valid_setting('time', plc_time) or dwell > plc_time):
                 raise ValueError(f'Step {index}: Enter whole-second times from 0 to 9999 with PLC time at least process time.')
@@ -348,15 +401,7 @@ class OperatorLine:
             if targets.setdefault(tank, (plc_time, temperature)) != (plc_time, temperature):
                 raise ValueError(f'Every visit to tank #{tank} must use the same PLC time and temperature target.')
             validated_steps.append({'tank': tank, 'dwell': dwell, 'plcTime': plc_time, 'temperature': temperature})
-
-        recipe_id = recipe_id or uuid4().hex
-        recipe = {
-            'id': recipe_id, 'name': name, 'steps': validated_steps,
-            'revision': existing['revision'] + 1 if existing else 1,
-            'part': part.strip(),
-            'date': datetime.now().date().isoformat(),
-        }
-        self.activate_recipe({**self.library.recipes, recipe_id: recipe}, recipe_id)
+        return validated_steps
 
     def apply_settings(self, tank, values):
         if self.quality != 'live':
@@ -400,7 +445,10 @@ class OperatorLine:
             name = TANK_NAMES[tank - 1]
             processing = self.processing_end if tank == self.station else None
             deadline = self.manual_cycles.get(tank, processing)
-            remaining = ceil((deadline - now) * TIME_SCALE) if deadline is not None else 0
+            # Adding a fractional dwell to the clock can round the deadline up by one ULP.
+            remaining = 0
+            if deadline is not None and deadline > now:
+                remaining = max(1, ceil((deadline - now - ulp(deadline)) * TIME_SCALE))
             equipment = self.equipment[tank]
             details = [{'label': 'Basket', 'value': 'Present' if processing is not None else 'Empty'}]
             if 'door' in equipment:
@@ -420,6 +468,7 @@ class OperatorLine:
                 'timer': remaining if available else None,
                 'timerDone': tank in self.completed_tanks,
                 'alarm': LOW_WATER if available and tank == 1 and self.low_water else None,
+                'alarmKnown': available,
                 'details': details,
                 'controls': [
                     {'id': control, 'label': CONTROL_LABELS[control], 'active': active if available else None}
@@ -488,6 +537,8 @@ class OperatorLine:
             },
             'tanks': tank_data,
             'recipe': deepcopy(recipe),
-            'recipes': [{'id': saved['id'], 'name': saved['name']} for saved in self.library.recipes.values()],
+            'recipes': [{key: saved[key] for key in ('id', 'name', 'kind') if key in saved}
+                        for saved in self.library.recipes.values()],
+            'recipeKinds': ['process', 'dry-run'],
             'recipeStepLimit': MAX_RECIPE_STEPS,
         }

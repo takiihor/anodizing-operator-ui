@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import RecipePicker from './RecipePicker.vue'
+import { CHARGER, placeName } from './agvTravel'
 import type { Command, LineStatus } from './types'
 
 const props = defineProps<{
@@ -11,20 +13,36 @@ const props = defineProps<{
   /** Live console only: show the live line or a simulated test run of the selected recipe. */
   view?: 'live' | 'test'
   testEstimate?: { processSeconds: number; travelSeconds: number } | null
+  testStart?: number | null
 }>()
 defineEmits<{ select: [id: number]; view: [view: 'live' | 'test'] }>()
 const testing = computed(() => props.view === 'test')
 
 const automatic = computed(() => props.status.mode === 'automatic')
-const run = computed(() => props.status.run)
-const steps = computed(() => props.status.recipe.steps)
+const steps = computed(() => props.status.recipe.kind === 'dry-run' ? [] : props.status.recipe.steps)
+const recipeOperation = computed(() => {
+  const { production, recipe } = props.status
+  const operation = production?.operation
+  if (!testing.value && props.connected && production?.fresh && operation?.type === 'recipe_run'
+    && operation.recipe_id === recipe.id && operation.recipe_revision === recipe.revision) return operation
+})
+const run = computed<LineStatus['run']>(() => {
+  const snapshot = props.status.run
+  const operation = recipeOperation.value
+  if (!operation) return snapshot
+  const state = operation.state === 'running' ? 'running' : operation.state === 'complete' ? 'complete'
+    : ['held', 'stopped', 'failed'].includes(operation.state) ? 'stopped' : 'idle'
+  const step = operation.step !== null && operation.step >= 1 && operation.step <= steps.value.length
+    ? operation.step - 1 : null
+  return { ...snapshot, state, step }
+})
 const blocked = computed(() => props.connected && run.value.blockers.length > 0)
 const currentStep = computed(() => run.value.step !== null ? steps.value[run.value.step] : undefined)
 const activeIndex = computed(() => run.value.state === 'running' ? run.value.step : null)
 const strip = ref<HTMLOListElement>()
 
 const runLabel = computed(() => {
-  if (!props.status.simulation) return 'PLC monitoring'
+  if (!props.status.simulation) return props.status.production?.supported ? 'IPC production' : 'PLC monitoring'
   if (!props.connected) return 'Disconnected'
   if (!automatic.value) return 'Line in Manual'
   if (run.value.state === 'running') return run.value.phase === 'travel' ? 'AGV travelling' : 'Processing'
@@ -83,11 +101,16 @@ const liveIssues = computed(() => {
     if (!tank) continue
     const time = tank.fields.find(field => field.key === 'time')?.value
     const temperature = tank.fields.find(field => field.key === 'temperature')?.value
-    if (time != null && time !== step.plcTime) issues.set(`${tank.id}-time`, `Tank #${tank.id}: PLC time ${time} s, recipe ${step.plcTime} s`)
-    if (temperature != null && step.temperature !== null && temperature !== step.temperature) {
-      issues.set(`${tank.id}-temperature`, `Tank #${tank.id}: PLC temperature ${temperature} °C, recipe ${step.temperature} °C`)
+    if (time !== step.plcTime) {
+      issues.set(`${tank.id}-time`, time == null ? `Tank #${tank.id} PLC time is unavailable`
+        : `Tank #${tank.id} PLC time is ${time} s. Recipe requires ${step.plcTime} s.`)
     }
-    if (tank.alarm) issues.set(`${tank.id}-alarm`, `Tank #${tank.id}: ${tank.alarm}`)
+    if (step.temperature !== null && temperature !== step.temperature) {
+      issues.set(`${tank.id}-temperature`, temperature == null ? `Tank #${tank.id} PLC temperature setting is unavailable`
+        : `Tank #${tank.id} PLC temperature setting is ${temperature} °C. Recipe requires ${step.temperature} °C.`)
+    }
+    if (tank.alarm) issues.set(`${tank.id}-alarm`, tank.alarm)
+    if (!tank.alarmKnown) issues.set(`${tank.id}-alarm-readback`, `Tank #${tank.id} alarm readings are incomplete`)
   }
   return [...issues.values()]
 })
@@ -122,29 +145,14 @@ function tankName(id: number) {
   return props.status.tanks.find(item => item.id === id)?.name ?? ''
 }
 
-async function selectRecipe(event: Event) {
-  const select = event.currentTarget as HTMLSelectElement
-  if (!await props.command({ action: 'select-recipe', id: select.value })) {
-    select.value = props.status.recipe.id
-  }
-}
 </script>
 
 <template>
   <section class="panel run-bar" :class="[`tone-${runTone}`, { 'is-test': testing }]" aria-labelledby="run-title">
     <div class="run-row">
-      <div class="recipe-select-group">
-        <label class="recipe-picker">
-          <span>Selected recipe</span>
-          <select :value="status.recipe.id" :disabled="disabled" @change="selectRecipe">
-            <option v-for="recipe in status.recipes" :key="recipe.id" :value="recipe.id">{{ recipe.name }}</option>
-          </select>
-        </label>
-        <p class="recipe-meta">
-          {{ steps.length }} {{ steps.length === 1 ? 'step' : 'steps' }}<template v-if="status.recipe.part"> · {{ status.recipe.part }}</template>
-          · <a href="/recipes" data-nav="recipes">Edit recipes</a>
-        </p>
-      </div>
+      <RecipePicker :selected="status.recipe.id" :recipes="status.recipes" :disabled="disabled" :command="command">
+        {{ steps.length }} {{ steps.length === 1 ? 'step' : 'steps' }}<template v-if="status.recipe.part"> · {{ status.recipe.part }}</template>
+      </RecipePicker>
 
       <div class="run-state">
         <div v-if="view" class="run-view-switch" role="group" aria-label="Run page view">
@@ -167,6 +175,14 @@ async function selectRecipe(event: Event) {
           </template>
           <template v-else-if="run.state === 'stopped' && run.step !== null">
             {{ testing ? 'Test stopped' : 'Stopped' }} during step {{ run.step + 1 }}. Starting again begins at step 1.
+          </template>
+          <template v-else-if="testing && run.state === 'complete'">
+            <strong>Test complete.</strong>
+            <template v-if="testEstimate"> Estimated real run {{ duration(testEstimate.processSeconds + testEstimate.travelSeconds) }}
+              ({{ duration(testEstimate.processSeconds) }} PLC timers, {{ duration(testEstimate.travelSeconds) }} AGV travel).</template>
+          </template>
+          <template v-else-if="testing">
+            {{ testStart == null ? `Starts at ${placeName(CHARGER)} using the simulator default.` : `Starts at ${placeName(testStart)}.` }}
           </template>
           <template v-else-if="testing && run.state === 'complete'">
             <strong>Test complete.</strong>
@@ -198,7 +214,9 @@ async function selectRecipe(event: Event) {
       </div>
     </div>
 
-    <ol v-if="steps.length" ref="strip" class="progress" :aria-label="status.simulation ? `Recipe sequence, ${doneCount} of ${steps.length} steps done` : 'Selected recipe sequence'">
+    <slot name="production" />
+
+    <ol v-if="steps.length" ref="strip" class="progress" :aria-label="status.simulation || recipeOperation ? `Recipe sequence, ${doneCount} of ${steps.length} steps done` : 'Selected recipe sequence'">
       <li v-for="step in progress" :key="step.index" :class="[`is-${step.tone}`, { 'has-issue': step.issue }]">
         <button
           type="button"
@@ -213,10 +231,11 @@ async function selectRecipe(event: Event) {
       </li>
     </ol>
 
-    <div v-if="liveIssues" class="live-checks" :class="{ 'is-clear': !liveIssues.length }" role="status">
-      <template v-if="liveIssues.length">
+    <div v-if="testing" class="live-checks" :class="{ 'is-clear': liveIssues?.length === 0 }" role="status">
+      <strong v-if="liveIssues === null">Live line checks require fresh PLC readings.</strong>
+      <template v-else-if="liveIssues.length">
         <strong>Check on the live line before running</strong>
-        <ul><li v-for="issue in liveIssues" :key="issue">{{ issue }}</li></ul>
+        <ul tabindex="0" aria-label="Live line issues"><li v-for="issue in liveIssues" :key="issue">{{ issue }}</li></ul>
       </template>
       <strong v-else>Live PLC setpoints match the recipe, and its tanks report no alarms.</strong>
     </div>

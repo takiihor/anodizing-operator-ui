@@ -104,15 +104,22 @@ test('Charging station 1 is named in messages and the AGV keeps facing up the li
 })
 
 test('a live AGV heading for Station 1 is shown travelling to the charger', () => {
-  const toCharger = { fresh: true, arrived: false, tank: null, motion: 'moving', targetTank: null, targetStation: 1 }
+  const toCharger = { fresh: true, arrived: false, tank: null, motion: 'moving', targetTank: null, targetStation: 1, signals: { mode: 2 } }
   assert.equal(movingDestination(toCharger), CHARGER)
   assert.equal(movingDestination({ ...toCharger, targetStation: 7 }), null)
   assert.equal(movingDestination({ ...toCharger, motion: 'stopped' }), null)
+  assert.equal(movingDestination({ ...toCharger, signals: { mode: 0 } }), null)
   const atTankOne = updateTracking(emptyTracking, arrival(1), 0)
   const enRoute = updateTracking(atTankOne, toCharger, 100)
   assert.deepEqual([enRoute.travel.from, enRoute.travel.to], [1, CHARGER])
-  // Arrival at the charger reports no tank, so the map shows the docked AGV instead of a tank marker.
-  assert.deepEqual(updateTracking(enRoute, { ...arrival(null), station: 1 }, 5000), { lastTank: null, travel: null })
+  assert.deepEqual(updateTracking(enRoute, { ...arrival(null), station: 1 }, 5000), { lastPosition: CHARGER, travel: null })
+})
+
+test('a live AGV can start an estimate from the last confirmed arrival at the charger', () => {
+  const docked = updateTracking(emptyTracking, { ...arrival(null), station: 1 }, 0)
+  const enRoute = updateTracking(docked, moving, 100)
+  assert.deepEqual([enRoute.travel.from, enRoute.travel.to], [CHARGER, 2])
+  assert.deepEqual(updateTracking(enRoute, { ...moving, fresh: false }, 5000), emptyTracking)
 })
 
 test('the charging station is occupied only with a fresh, confirmed Station 1 arrival', () => {
@@ -125,19 +132,19 @@ test('the charging station is occupied only with a fresh, confirmed Station 1 ar
 
 test('consecutive confirmed arrivals put the marker at the latest tank immediately', () => {
   const first = updateTracking(emptyTracking, arrival(1), 0)
-  assert.deepEqual(updateTracking(first, arrival(2), 1500), { lastTank: 2, travel: null })
+  assert.deepEqual(updateTracking(first, arrival(2), 1500), { lastPosition: 2, travel: null })
 })
 
 test('an estimate waits short of the destination until the arrival report ends it', () => {
   const first = updateTracking(emptyTracking, arrival(1), 0)
   const enRoute = updateTracking(first, moving, 1500)
   assert.equal(estimatedProgress(enRoute.travel, 12000), 0.9)
-  assert.deepEqual(updateTracking(enRoute, arrival(2), 12001), { lastTank: 2, travel: null })
+  assert.deepEqual(updateTracking(enRoute, arrival(2), 12001), { lastPosition: 2, travel: null })
 })
 
 test('a fresh mapped target is visible before the first known position', () => {
   assert.equal(movingDestination(moving), 2)
-  assert.deepEqual(updateTracking(emptyTracking, moving, 0), { lastTank: null, travel: null })
+  assert.deepEqual(updateTracking(emptyTracking, moving, 0), { lastPosition: null, travel: null })
   assert.equal(movingDestination(arrival(2)), null)
   assert.equal(movingDestination({ ...moving, targetTank: null }), null)
   assert.equal(movingDestination({ ...moving, fresh: false }), null)

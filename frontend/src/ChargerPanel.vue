@@ -9,8 +9,9 @@ const props = defineProps<{
   status: LineStatus
   connected: boolean
   disabled: boolean
-  /** The AGV is parked and charging here. */
+  /** The AGV is confirmed at the dock. */
   occupied: boolean
+  locationKnown: boolean
   /** Battery percentage from live AGV feedback, when reported. */
   battery?: number | null
   readOnlyPreview?: boolean
@@ -26,7 +27,7 @@ const liveVisit = computed(() => props.status.stationVisit)
 const liveJob = computed(() => liveVisit.value?.job)
 const chargerJob = computed(() => liveJob.value?.tank === CHARGER ? liveJob.value : null)
 const liveMapped = computed(() => !!liveVisit.value?.tanks.includes(CHARGER))
-const canRequestVisit = computed(() => !props.disabled && !props.occupied && liveMapped.value
+const canRequestVisit = computed(() => !props.disabled && !props.occupied && !props.status.agv.moving && liveMapped.value
   && !liveVisit.value?.busy && liveJob.value?.state !== 'unknown')
 const arriving = computed(() => props.connected && (props.status.agv.destination === CHARGER
   || (!!chargerJob.value && ['accepted', 'running'].includes(chargerJob.value.state))))
@@ -35,13 +36,19 @@ function requestVisit() {
   if (!canRequestVisit.value) return
   emit('command', { action: 'station-visit', tank: CHARGER, confirmed: true })
 }
-const state = computed(() => props.occupied ? 'Charging' : arriving.value ? 'AGV arriving' : 'Vacant')
+const dockState = computed(() => props.status.agvSource === 'ipc-gateway' ? 'Docked' : 'Charging')
+const state = computed(() => {
+  if (props.occupied) return dockState.value
+  if (arriving.value) return 'AGV arriving'
+  return props.locationKnown ? 'Vacant' : 'Unknown'
+})
 const agvPlace = computed(() => {
   if (props.occupied) return 'Here'
   const { station, destination, moving, stationConfirmed } = props.status.agv
-  if (!props.connected || station === null) return 'Unknown'
+  if (!props.connected) return 'Unknown'
   if (moving && destination !== null) return `To ${placeName(destination)}`
-  return stationConfirmed ? placeName(station) : `Near ${placeName(station)}`
+  if (station === null) return 'Unknown'
+  return stationConfirmed ? placeName(station) : `Last seen at ${placeName(station)}`
 })
 </script>
 
@@ -51,9 +58,9 @@ const agvPlace = computed(() => {
       <p class="eyebrow">Charging station · IPC Station #{{ CHARGING_STATION }}</p>
       <h2 id="charger-title" class="heading-mark"><ChargerMark :active="occupied" />{{ CHARGER_NAME }}</h2>
       <div class="tank-chips">
-        <span v-if="occupied" class="chip chip-ok"><ChargerMark active />AGV charging</span>
+        <span v-if="occupied" class="chip chip-ok"><ChargerMark active />{{ dockState === 'Docked' ? 'AGV docked' : 'AGV charging' }}</span>
         <span v-else-if="arriving" class="chip chip-info"><AgvMark tone="moving" />AGV on the way</span>
-        <span v-else class="chip">Vacant</span>
+        <span v-else class="chip">{{ state }}</span>
       </div>
     </div>
 
@@ -117,7 +124,7 @@ const agvPlace = computed(() => {
         <p v-else-if="status.mockStationVisit" class="hint">The mock IPC map does not include the charger.</p>
         <p v-else class="hint">This console can show AGV status only. Move requests are disabled.</p>
       </section>
-      <p v-else-if="canMoveHere" class="hint">Open the <a href="/manual" data-nav="manual">Manual</a> page to move the AGV to the charging station.</p>
+      <p v-else-if="canMoveHere && !status.recipeTest && !status.jobGatewayMode" class="hint">Open the <a href="/manual" data-nav="manual">Manual</a> page to move the AGV to the charging station.</p>
     </div>
   </section>
 </template>

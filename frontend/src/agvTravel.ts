@@ -1,4 +1,4 @@
-import type { GatewayAgvFeedback, LineStatus, MockStationVisit } from './types'
+import type { DryRunRecipe, DryRunStatus, GatewayAgvFeedback, LineStatus, MockStationVisit } from './types'
 
 export interface LiveAgvTravel {
   from: number
@@ -8,11 +8,11 @@ export interface LiveAgvTravel {
 }
 
 export interface AgvTracking {
-  lastTank: number | null
+  lastPosition: number | null
   travel: LiveAgvTravel | null
 }
 
-export const emptyTracking: AgvTracking = { lastTank: null, travel: null }
+export const emptyTracking: AgvTracking = { lastPosition: null, travel: null }
 export const MAX_ESTIMATED_PROGRESS = 0.9
 /** IPC station number of the charger. */
 export const CHARGING_STATION = 1
@@ -28,6 +28,17 @@ export function placeName(position: number) {
 /** Compact form for the status tile: "charger" or "#7". */
 export function placeShort(position: number) {
   return position === CHARGER ? 'charger' : `#${position}`
+}
+
+export function selectedDryRun(status: LineStatus) {
+  const { recipe, dryRun } = status
+  return dryRun?.recipeId === recipe.id && dryRun.revision === recipe.revision ? dryRun : null
+}
+
+export function nextDryRunIndex(recipe: DryRunRecipe, run: DryRunStatus) {
+  if (run.state !== 'running') return null
+  if (run.step + 1 < recipe.steps.length) return run.step + 1
+  return run.passNumber < recipe.repeatCount ? 0 : null
 }
 
 interface TrackPoint { x: number; y: number }
@@ -73,8 +84,13 @@ export function parkedHeading(tank: number) {
   return tank <= 7 ? 180 : tank <= 9 ? 270 : 0
 }
 
+export function confirmedPosition(feedback: GatewayAgvFeedback | null | undefined): number | null {
+  if (!feedback?.fresh || !feedback.arrived) return null
+  return feedback.station === CHARGING_STATION ? CHARGER : feedback.tank
+}
+
 export function atChargingStation(feedback: GatewayAgvFeedback | null | undefined) {
-  return feedback?.fresh === true && feedback.arrived && feedback.station === CHARGING_STATION
+  return confirmedPosition(feedback) === CHARGER
 }
 
 export function estimatedProgress(travel: LiveAgvTravel, now: number) {
@@ -85,7 +101,7 @@ export function estimatedProgress(travel: LiveAgvTravel, now: number) {
 /** The tank, or the charger, that a fresh moving AGV reports as its target. */
 export function movingDestination(feedback: GatewayAgvFeedback | null | undefined) {
   if (!feedback?.fresh || feedback.motion !== 'moving') return null
-  return feedback.targetTank ?? (feedback.targetStation === CHARGING_STATION ? CHARGER : null)
+  return feedback.targetTank ?? (feedback.signals?.mode === 2 && feedback.targetStation === CHARGING_STATION ? CHARGER : null)
 }
 
 /** Operator wording for each station-visit job state. */
@@ -101,22 +117,23 @@ export function visitLabel(state: NonNullable<MockStationVisit['job']>['state'],
 export function updateTracking(previous: AgvTracking, feedback: GatewayAgvFeedback | null, now: number): AgvTracking {
   if (!feedback?.fresh) return emptyTracking
 
-  const { lastTank, travel } = previous
-  if (feedback.arrived) return { lastTank: feedback.tank, travel: null }
+  const { lastPosition, travel } = previous
+  if (feedback.arrived) return { lastPosition: confirmedPosition(feedback), travel: null }
 
   const target = movingDestination(feedback)
-  if (lastTank !== null && target !== null && target !== lastTank) {
-    if (travel?.from === lastTank && travel.to === target) return previous
-    return { lastTank, travel: {
-      from: lastTank, to: target, startedAt: now, durationMs: Math.min(16000, 2800 + 1200 * Math.abs(target - lastTank)),
+  if (lastPosition !== null && target !== null && target !== lastPosition) {
+    if (travel?.from === lastPosition && travel.to === target) return previous
+    return { lastPosition, travel: {
+      from: lastPosition, to: target, startedAt: now, durationMs: Math.min(16000, 2800 + 1200 * Math.abs(target - lastPosition)),
     } }
   }
-  return { lastTank, travel: null }
+  return { lastPosition, travel: null }
 }
 
 export function confirmedAgvArrival(previous: LineStatus | undefined, current: LineStatus) {
   if (!previous) return
   for (const key of ['stationVisit', 'mockStationVisit', 'stationVisitTest'] as const) {
+    if (key === 'stationVisit' && current.dryRun) continue
     const job = current[key]?.job
     const before = previous[key]?.job
     if (job?.state === 'done' && (job.jobId !== before?.jobId || before?.state !== 'done')) {

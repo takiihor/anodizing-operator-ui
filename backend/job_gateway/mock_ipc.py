@@ -24,6 +24,8 @@ class MockGatewayRefused(JobGatewayRefused):
 
 
 class MockIPC:
+    stations = MOCK_STATIONS.values()
+
     def __init__(self):
         self.boot = uuid4().hex
         self.lock = Lock()
@@ -130,7 +132,7 @@ class MockIPC:
             return self._public_job(self.jobs[job_id])
         if (body.get('type') != 'station_visit' or type(body.get('version')) is not int or body['version'] != 1
                 or not isinstance(params, dict) or type(params.get('station')) is not int
-                or params['station'] not in MOCK_STATIONS.values()):
+                or params['station'] not in self.stations):
             raise ValueError('Choose a station from the mock map.')
         if (self.active_job_id is not None or not self._status(now, None)['armed']
                 or body.get('stop_generation') != self.stop_generation):

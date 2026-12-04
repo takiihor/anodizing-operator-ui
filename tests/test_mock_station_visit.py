@@ -9,7 +9,8 @@ from urllib.request import Request, urlopen
 
 from backend.job_gateway import GatewayAgvMonitor, JobGatewayUnavailable, MockStationVisit, SupervisedStationVisit, running_mock_ipc
 from backend.job_gateway.mock_ipc import MockIPC
-from backend.server import Server
+from backend.job_gateway.operator_arm import OperatorArm
+from backend.server import ONSITE_ARM_PATH, Server
 
 
 class RecordedIPC(MockIPC):
@@ -28,13 +29,14 @@ class SupervisedIPC(RecordedIPC):
     def __init__(self, battery=90, station=1):
         super().__init__()
         self.allow_arm = Event()
+        self.window_open = True
         self.battery = battery
         self.station = station
 
     def request(self, method, path, body):
         reply = super().request(method, path, body)
         if method == 'GET' and path == '/v1/health':
-            reply.update(simulated=False, motion_enabled=False, manual_travel_until=time() + 60,
+            reply.update(simulated=False, motion_enabled=False, manual_travel_until=time() + 60 if self.window_open else 0,
                          manual_travel_min_battery=20, manual_travel_missing_evidence=False,
                          manual_travel_isolated_track=True)
         return reply
@@ -53,20 +55,23 @@ class SupervisedIPC(RecordedIPC):
 
 
 @contextmanager
-def mock_console(gateway, *, live_gateway=None, supervised=False):
+def mock_console(gateway, *, live_gateway=None, supervised=False, onsite_arm=None):
     with Server(0, job_gateway=live_gateway or gateway,
                 agv_controller=GatewayAgvMonitor(gateway) if supervised else None,
                 mock_station_visit=MockStationVisit(gateway) if live_gateway is None and not supervised else None,
                 supervised_station_visit=SupervisedStationVisit(gateway) if supervised else None,
+                onsite_arm=onsite_arm,
                 station_visit_test=MockStationVisit(gateway, repeatable=True) if live_gateway is not None else None) as server:
         thread = Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
         thread.start()
         try:
-            def request(body=None, *, command_path='/api/line/command'):
+            def request(body=None, *, command_path='/api/line/command', same_origin=True):
                 base = f'http://127.0.0.1:{server.server_port}'
                 path = '/api/line/status' if body is None else command_path
                 data = json.dumps(body).encode() if body is not None else None
                 headers = {'X-Operator-Token': server.token, 'Content-Type': 'application/json'}
+                if same_origin:
+                    headers['Origin'] = base
                 with urlopen(Request(base + path, data, headers), timeout=3) as response:
                     return json.load(response)
             yield request
@@ -89,6 +94,88 @@ def follow(request, *, field='mockStationVisit', until_state=None):
 
 
 class MockStationVisitTest(unittest.TestCase):
+    def test_onsite_arm_authorizes_only_the_pending_lease(self):
+        state = SupervisedIPC()
+        native = {
+            'module_arm_enrolled': True, 'executor_session': 'session', 'connection_id': 2,
+            'connected': True, 'stale': False, 'executor_reachable': True, 'executor_control_compatible': True,
+            'armed': False, 'arming': False, 'halt_pending': False, 'stop_unconfirmed': False,
+            'recovery_required': False, 'stop_generation': -1,
+        }
+        arm = OperatorArm()
+        with patch.object(arm, '_request', side_effect=[{'enrollment': 'test-enrollment'}, native,
+                                                       {'enrollment': 'test-enrollment'}, native, {}]) as call, \
+                running_mock_ipc(state) as gateway, mock_console(gateway, supervised=True, onsite_arm=arm) as request:
+            request({'action': 'station-visit', 'tank': 2, 'confirmed': True})
+            pending, _ = follow(request, field='stationVisit', until_state='waiting_for_arm')
+            job = pending['stationVisit']['job']
+            claim = gateway.status()
+            native.update(owner=claim['owner'], module_lease_id='fixture-arm-review', executor_boot=claim['boot'])
+            body = {'jobId': job['jobId'], 'operator': 'Test Operator', 'key': 'test-key', 'confirmed': True}
+            for change, same_origin, code in (({}, False, 403), ({'confirmed': False}, True, 400),
+                                               ({'jobId': 'old-job'}, True, 400), ({}, True, 400)):
+                with self.assertRaises(HTTPError) as refused:
+                    request({**body, **change}, command_path=ONSITE_ARM_PATH, same_origin=same_origin)
+                with refused.exception as response:
+                    self.assertEqual(response.code, code)
+            self.assertEqual(call.call_count, 2, 'A changed stop generation must block the native Arm POST')
+            self.assertFalse(any(path == '/v1/submit' for _, path, _ in state.calls))
+            native['stop_generation'] = claim['stop_generation']
+            self.assertEqual(request(body, command_path=ONSITE_ARM_PATH), {'requested': True})
+            self.assertFalse(any(path == '/v1/submit' for _, path, _ in state.calls))
+            state.allow_arm.set()
+            finished, _ = follow(request, field='stationVisit')
+
+        args, keywords = call.call_args
+        self.assertEqual(args[:2], ('POST', '/api/agv'))
+        self.assertEqual(args[3]['X-Operator-Enrollment'], 'test-enrollment')
+        self.assertTrue(keywords['arm'])
+        self.assertEqual(json.loads(args[2]), {
+            'action': 'arm', 'armed': True, 'executor_boot': claim['boot'], 'executor_session': 'session',
+            'stop_generation': claim['stop_generation'], 'connection_id': 2, 'executor_owner': claim['owner'],
+            'module_attestation': {'confirmed': True, 'operator': 'Test Operator',
+                                   'lease_id': native['module_lease_id'], 'owner': claim['owner']},
+        })
+        self.assertEqual(finished['stationVisit']['job']['state'], 'done')
+
+    def test_stop_cancels_onsite_arm_during_enrollment(self):
+        state = SupervisedIPC()
+        enrolling, stopped = Event(), Event()
+
+        def confirm(_binding, _operator, _key, still_pending):
+            enrolling.set()
+            stopped.wait(2)
+            still_pending()
+            self.fail('Arm must stay cancelled after AGV Stop')
+
+        arm = Mock(confirm=confirm)
+        with running_mock_ipc(state) as gateway, mock_console(gateway, supervised=True, onsite_arm=arm) as request:
+            request({'action': 'station-visit', 'tank': 2, 'confirmed': True})
+            pending, _ = follow(request, field='stationVisit', until_state='waiting_for_arm')
+            result = []
+
+            def request_arm():
+                try:
+                    request({'jobId': pending['stationVisit']['job']['jobId'], 'operator': 'Test Operator',
+                             'key': 'test-key', 'confirmed': True}, command_path=ONSITE_ARM_PATH)
+                except HTTPError as refused:
+                    with refused:
+                        result.append(refused.code)
+
+            confirm_thread = Thread(target=request_arm, daemon=True)
+            confirm_thread.start()
+            try:
+                self.assertTrue(enrolling.wait(2))
+                self.assertTrue(request({'action': 'stop'}, command_path='/api/agv/command')['accepted'])
+            finally:
+                stopped.set()
+                confirm_thread.join(3)
+            finished, _ = follow(request, field='stationVisit')
+
+        self.assertEqual(result, [400])
+        self.assertEqual(finished['stationVisit']['job']['state'], 'cancelled')
+        self.assertFalse(any(path == '/v1/submit' for _, path, _ in state.calls))
+
     def test_station_visit_test_uses_a_separate_mock_and_leaves_line_position_alone(self):
         live_gateway = Mock()
         state = RecordedIPC()
@@ -205,6 +292,20 @@ class MockStationVisitTest(unittest.TestCase):
         self.assertNotIn('arm', finished['stationVisit']['job'])
         submits = [body for method, path, body in state.calls if (method, path) == ('POST', '/v1/submit')]
         self.assertEqual([(job['job_id'], job['params']) for job in submits], [(job_id, {'station': 3})])
+        self.assertEqual(state.calls[-1][1], '/v1/release')
+
+    def test_supervised_visit_rechecks_the_travel_window_after_arm(self):
+        state = SupervisedIPC()
+        with running_mock_ipc(state) as gateway, mock_console(gateway, supervised=True) as request:
+            request({'action': 'station-visit', 'tank': 2, 'confirmed': True})
+            follow(request, field='stationVisit', until_state='waiting_for_arm')
+            state.window_open = False
+            state.allow_arm.set()
+            finished, _ = follow(request, field='stationVisit')
+
+        self.assertEqual(finished['stationVisit']['job']['state'], 'refused')
+        self.assertIn('travel window is closed', finished['stationVisit']['job']['message'])
+        self.assertFalse(any(path == '/v1/submit' for _, path, _ in state.calls))
         self.assertEqual(state.calls[-1][1], '/v1/release')
 
     def test_agv_stop_cancels_a_visit_waiting_for_arm(self):

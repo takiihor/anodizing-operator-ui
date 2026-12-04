@@ -23,8 +23,13 @@ from the same computer. [Open the console on port 8871](http://127.0.0.1:8871/)
 On port 8871, the launcher loads
 `~/.config/anodizing-operator-ui/monitor.env` if present. Use one `NAME=value`
 setting per line. Exported environment variables take precedence. Use
-`ANODIZING_PLC_MODE=monitor` for live readings or `door-pilot` for the
+`ANODIZING_PLC_MODE=monitor` for supplier PLC readings or `door-pilot` for the
 supervised Tank 1 door test. Keep the PLC and IPC keys in private files.
+
+The `ANODIZING_PLC_MODE=ipc-gateway` profile uses the IPC for PLC and production
+status. It requires `ANODIZING_AGV_MODE=ipc-gateway` and the existing HTTPS gateway
+configuration. Use it with an executor that implements the [production interface](ANODIZING_OPERATOR_UI.md#ipc-production-interface).
+The station-visit-only gateway will show production actions as unavailable.
 
 The start script builds the frontend when needed. It requires Python 3.10+,
 Node.js 22.12+, npm, Bash, `curl`, `flock`, and `ss`.
@@ -45,9 +50,9 @@ in the other console. For an SSH proxy, set the page's
 
 | Page | What you can do |
 | --- | --- |
-| **Run** | Select a recipe, start or stop it, and track visit order, the current tank, and the next tank. On a live console, use **Test run · Simulation** to try the selected recipe first. |
+| **Run** | Track the selected recipe and its progress. On a live console, use **Test run · Simulation** for a process recipe or run a **Dry run** through the supervised AGV gateway. |
 | **Manual** | Select a tank to start or stop its cycle, use its equipment controls, edit PLC settings, or send the simulated AGV to it. Select **Charging station 1** to send the simulated AGV to the charger. |
-| **Recipes** | Create, edit, duplicate, or delete saved sequences. Click tanks in visit order and enter process times and setpoints. A sequence can visit a tank more than once. |
+| **Recipes** | Create and edit saved sequences. Choose **New recipe** for process times and setpoints or **New dry run** for AGV stops, waits and passes. A sequence can visit a tank more than once. |
 | **Settings** | Rename tanks, choose which setpoints operators can edit, configure their limits, or simulate stale and unavailable PLC readings. |
 | **AGV jog** | Connect, check vehicle feedback, and use Forward, Reverse, Rotate, and Stop with a motion-capable link. |
 
@@ -85,8 +90,9 @@ corners between tanks 7 and 8 and between tanks 9 and 10, it stops and spins in 
 90°: right when travelling toward higher tank numbers, and left in the reverse
 direction. The map shows the AGV's front, each spin, and when it is reversing.
 **Charging station 1** is the bolt icon at the end of the track beyond tank #1.
-It turns green while the AGV charges. Live consoles show its status from IPC
-Station 1, and the supervised mode can send the AGV there.
+It turns green when the AGV is docked and pulses while the simulated AGV
+charges. Live consoles confirm docking from IPC Station 1 feedback, and the
+supervised mode can send the AGV there.
 The live IPC still sends a destination station. The AGV follows its learned
 magnetic track.
 
@@ -102,6 +108,43 @@ While testing, **Check on the live line before running** lists recipe tanks
 whose live PLC time or temperature differs from the recipe, and recipe tanks
 with active alarms. When the test completes, the Run page shows the estimated
 real run time, split into process time and AGV travel.
+
+simulator. The simulated AGV starts at the confirmed live position when it is
+on the map and uses Charging station 1 as the default starting point. Each
+step's simulated PLC timer runs at 60× speed. The test uses live equipment
+feedback for reference only. End the test before changing recipes.
+
+While testing, **Check on the live line before running** lists differing PLC
+setpoints, active alarms, and missing readings on recipe tanks. When the test
+completes, the Run page shows the estimated real run time, including PLC timer
+settings and AGV travel.
+
+## Run a dry run with the AGV
+
+1. Open **Recipes → New dry run**. Name the route, add tanks in visit order, and
+   enter a wait in seconds for each stop.
+2. Set **Passes** to the total number of trips through the sequence, then save
+   the recipe. At the end of a pass, the next pass starts at the first tank.
+3. On the supervised console, choose **Run → Start dry run** and confirm the
+   route. Follow the on-site Arm prompt. The Run page shows the active pass,
+   tank and wait countdown.
+
+Each wait starts when the IPC confirms the AGV is stopped at the target. A
+stop at the current confirmed tank starts its wait directly. The route uses
+AGV station visits and timed waits. It requires verified IPC mappings for all
+selected tanks, an active supervised travel window and fresh AGV feedback.
+The console keeps its IPC lease through the waits and rechecks authorization
+before each move. **Stop dry run** and **AGV Stop** both stop the route.
+
+If the console is behind an SSH control proxy with a command allowlist, the
+proxy must allow the `dry-run` action on `POST /api/line/command` with this
+request shape. The selected recipe ID is a string and its revision is an integer.
+
+```json
+{"action":"dry-run","recipeId":"saved-recipe-id","revision":1,"confirmed":true}
+```
+
+The priority Stop still uses the existing `POST /api/agv/command` action.
 
 ## Jog the AGV
 

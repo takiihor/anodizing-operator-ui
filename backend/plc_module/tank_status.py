@@ -85,8 +85,9 @@ def tank_status(tank, sample):
     for label, suffix, unit in numeric_details.get(tank_id, ()):
         value = sample.value(prefix + suffix, kind='number')
         details.append({'label': label, 'value': f'{value:g} {unit}' if value is not None else 'Unavailable'})
-    alarms = [label for bit, label in TANK_ALARMS.get(tank_id, {}).items()
-              if sample.value(f'Alarm{bit:02}', kind='Bool')]
+    alarm_readings = [(label, sample.value(f'Alarm{bit:02}', kind='Bool'))
+                      for bit, label in TANK_ALARMS.get(tank_id, {}).items()]
+    alarms = [label for label, active in alarm_readings if active is True]
     return {
         **tank,
         'temperature': sample.value(prefix + 'TempPV', kind='number'),
@@ -96,6 +97,7 @@ def tank_status(tank, sample):
         'doorSignals': door,
         'details': details,
         'alarm': f"Tank #{tank_id} {', '.join(alarms)}" if alarms else None,
+        'alarmKnown': all(active is not None for _, active in alarm_readings),
         'fields': [
             {**field, 'value': sample.value(field['tag'], kind='number', permission='W')}
             for field in tank['fields']

@@ -258,7 +258,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; accent-color:
 .map-panel.is-test { border: 1.5px dashed var(--caution-line); }
 .map-panel.is-test .route-scroll { background: #fffaf0; }
 .live-checks { display: grid; gap: 4px; padding: 10px 18px 12px; border-top: 1px solid var(--caution-line); background: var(--caution-soft); color: var(--caution); font-size: .86rem; }
-.live-checks ul { margin: 0; padding-left: 20px; display: grid; gap: 2px; }
+.live-checks ul { margin: 0; padding-left: 20px; display: grid; gap: 2px; max-height: min(25vh, 10rem); overflow-y: auto; }
 .live-checks.is-clear { border-top-color: var(--run-line); background: var(--run-soft); color: var(--run); }
 
 .blockers { display: grid; gap: 6px; padding: 12px 18px 14px; border-top: 1px solid var(--alarm-line); background: var(--alarm-soft); color: var(--alarm-strong); font-size: .88rem; }
@@ -300,7 +300,8 @@ button.charger:focus-visible .charger-dock, .charger.is-selected .charger-dock {
 button.charger:hover .charger-dock { border-color: var(--accent); transform: translateY(-1px); }
 .charger-dock { position: absolute; left: -1.25em; top: -1.25em; width: 2.5em; height: 2.5em; display: grid; place-items: center; border-radius: .6em; transition: border-color .12s, transform .12s; background: #fff6e0; border: 2px solid #e0a030; box-shadow: 0 1px 3px rgb(16 24 40 / .15); }
 .charger-dock svg { width: 1.55em; height: 1.55em; fill: #d18a00; }
-.charger.is-occupied .charger-dock { background: var(--run); border-color: var(--run); animation: charging 1.6s ease-out infinite; }
+.charger.is-occupied .charger-dock { background: var(--run); border-color: var(--run); }
+.charger.is-charging .charger-dock { animation: charging 1.6s ease-out infinite; }
 .charger.is-occupied .charger-dock svg { fill: #fff; }
 @keyframes charging { 0% { box-shadow: 0 0 0 0 rgb(29 122 70 / .5); } 100% { box-shadow: 0 0 0 .9em rgb(29 122 70 / 0); } }
 /* The charging AGV sits on the track just before the dock. */
@@ -388,6 +389,13 @@ button.charger:hover .charger-dock { border-color: var(--accent); transform: tra
 .readings strong.is-stale { color: #8a94a2; }
 
 .settings, .tank-controls { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+.run-bar .production-controls { padding: 12px 18px; }
+.production-feedback { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 8px; margin: 0; }
+.production-feedback dt { font-size: .75rem; color: var(--muted); }
+.production-feedback dd { margin: 0; overflow-wrap: anywhere; }
+.production-operation { background: var(--surface-2); border-radius: var(--radius-sm); padding: 9px 11px; overflow-wrap: anywhere; }
+.production-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.production-blockers { padding-inline-start: 16px; }
 .tank-control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 7px; }
 .tank-control.button { justify-content: space-between; padding-inline: 9px; white-space: normal; text-align: left; }
 .tank-control small { flex: none; padding: 2px 6px; border-radius: 99px; color: var(--muted); background: var(--surface-3); font-size: .72rem; }
@@ -443,7 +451,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .recipe-library, .recipe-form, .recipe-side, .tank-list-panel, .tank-setup, .settings-side { min-height: 0; }
 .recipe-library { display: flex; flex-direction: column; }
 .recipe-library .panel-heading { flex: none; }
-.library-actions { padding: 0 14px 12px; flex: none; }
+.library-actions { display: grid; gap: 8px; padding: 0 14px 12px; flex: none; }
 .recipe-library > .banner { margin: 0 14px 12px; }
 .library-list { list-style: none; margin: 0; padding: 0 8px 10px; overflow-y: auto; flex: 1; min-height: 0; display: grid; align-content: start; gap: 4px; }
 .library-item { width: 100%; display: grid; justify-items: start; gap: 3px; padding: 10px 12px; text-align: left; border-radius: var(--radius-sm); border: 1px solid transparent; background: none; }
@@ -453,6 +461,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .library-meta { font-size: .78rem; color: var(--muted); }
 .recipe-form { display: flex; flex-direction: column; }
 .recipe-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; padding: 14px 18px; flex: none; }
+.recipe-fields.has-passes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(100px, .5fr); }
 .steps-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 4px 18px 8px; flex: none; }
 .steps-head h3 { font-size: 1rem; }
 .steps-head .muted { font-size: .82rem; }
@@ -468,6 +477,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 .recipe-edit-table input { width: 100%; min-width: 70px; }
 .recipe-edit-table input:invalid { border-color: var(--alarm); background: var(--alarm-soft); }
 .recipe-edit-table select { width: 100%; min-width: 150px; }
+.mobile-wait-label { display: none; }
 .step-actions { display: flex; gap: 4px; align-items: center; justify-content: flex-end; }
 .recipe-empty { display: grid; gap: 6px; place-content: center; text-align: center; padding: 32px 24px; color: var(--muted); font-size: .95rem; flex: 1; }
 .recipe-empty strong { color: var(--ink); font-size: 1.05rem; }
@@ -628,7 +638,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .progress, .blockers { padding-inline: 14px; }
   .panel-heading { padding: 12px 14px; flex-wrap: wrap; }
   .route-scroll { margin-inline: 10px; }
-  .recipe-fields { grid-template-columns: 1fr; }
+  .recipe-fields, .recipe-fields.has-passes { grid-template-columns: 1fr; }
   .setup-range { grid-template-columns: 1fr 1fr; }
   .setup-range p { grid-column: 1 / -1; }
   .agv-readings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -641,6 +651,8 @@ fieldset { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
   .recipe-edit-table .step-tank { grid-column: 1 / -1; }
   .recipe-edit-table .step-order { grid-area: 1 / 2 / 2 / -1; justify-self: end; }
   .recipe-edit-table input, .recipe-edit-table select { min-width: 0; }
+  .recipe-edit-table .dry-wait { grid-column: 1 / -1; }
+  .mobile-wait-label { display: block; color: var(--muted); font-size: .76rem; margin-bottom: 3px; }
 }
 @media (max-width: 520px) {
   .page, .top-inner { padding-inline: 12px; }

@@ -10,6 +10,7 @@ const props = defineProps<{
   disabled: boolean
   readOnlyPreview?: boolean
   showControls?: boolean
+  testRun?: boolean
   checkPlc?: () => Promise<LineStatus['plc']>
 }>()
 const emit = defineEmits<{ command: [command: Command] }>()
@@ -23,13 +24,23 @@ const DOOR_SIGNAL_LABELS = {
 }
 
 const fields = computed(() => props.tank.fields)
-const visits = computed(() => props.status.recipe.steps.flatMap((step, index) =>
-  step.tank === props.tank.id ? [{ ...step, number: index + 1 }] : [],
-))
+const visits = computed(() => {
+  const { recipe } = props.status
+  return recipe.kind === 'dry-run' ? [] : recipe.steps.flatMap((step, index) =>
+    step.tank === props.tank.id ? [{ ...step, number: index + 1 }] : [],
+  )
+})
+const dryRunStops = computed(() => {
+  const { recipe } = props.status
+  return recipe.kind === 'dry-run' ? recipe.steps.flatMap((step, index) =>
+    step.tank === props.tank.id ? [{ ...step, number: index + 1 }] : [],
+  ) : []
+})
 const primary = computed(() => fields.value.filter(field => field.key === 'time' || field.key === 'temperature'))
 const additional = computed(() => fields.value.filter(field => field.key === 'current' || field.key === 'swing'))
 const readback = computed(() => fields.value.map(field => `${field.key}:${field.value}`).join(','))
 const manual = computed(() => props.status.mode === 'manual')
+const manualControls = computed(() => props.showControls && manual.value)
 const live = computed(() => props.status.plc.quality === 'live')
 const alarmActive = computed(() => Boolean(props.tank.alarm) && live.value)
 const hasTemperature = computed(() => fields.value.some(field => field.key === 'temperature'))
@@ -40,7 +51,7 @@ const ipcStation = computed(() => props.status.agvTankStations?.[props.tank.id])
 const mockVisit = computed(() => props.status.mockStationVisit)
 const stationVisit = computed(() => props.status.stationVisit ?? mockVisit.value)
 const stationJob = computed(() => stationVisit.value?.job)
-const canRequestVisit = computed(() => !props.disabled && !agvAtTank.value && !!stationVisit.value?.tanks.includes(props.tank.id)
+const canRequestVisit = computed(() => !props.disabled && !agvAtTank.value && !props.status.agv.moving && !!stationVisit.value?.tanks.includes(props.tank.id)
   && !stationVisit.value.busy && stationJob.value?.state !== 'unknown' && (!mockVisit.value || manual.value))
 const visitTest = computed(() => props.status.stationVisitTest)
 const mockJob = computed(() => {
@@ -50,10 +61,18 @@ const mockJob = computed(() => {
 const doorPilot = computed(() => props.showControls && props.status.doorPilot?.tank === props.tank.id
   ? props.status.doorPilot : undefined)
 const canTestDoor = computed(() => !props.disabled && live.value && plcCheckPassed.value && !checkingPlc.value)
-const canEdit = computed(() => manual.value && !props.disabled && live.value && props.status.plc.remote)
-const changed = computed(() =>
-  fields.value.filter(field => field.editable && field.value !== null && String(field.value) !== String(draft.value[field.key] ?? '')),
-)
+const canEdit = computed(() => manualControls.value && !props.disabled && live.value && props.status.plc.remote)
+const changed = computed(() => fields.value.filter(isEdited))
+
+function isEdited(field: Field) {
+  return field.editable && field.value !== null && String(field.value) !== String(draft.value[field.key] ?? '')
+}
+
+function inputLimit(field: Field, bound: 'min' | 'max') {
+  if (field.value === null || isEdited(field)) return field[bound]
+  // A tank can still report an older setpoint outside its current allowed range.
+  return Math[bound](field[bound], field.value)
+}
 
 watch([() => props.tank.id, readback], () => {
   draft.value = Object.fromEntries(fields.value.map(field => [field.key, field.value === null ? '' : String(field.value)]))
@@ -151,9 +170,10 @@ function submit() {
       <h2 id="tank-title">{{ tank.name }}</h2>
       <div class="tank-chips">
         <span v-if="alarmActive" class="chip chip-alert">Alarm</span>
-        <span v-if="agvAtTank" class="chip chip-dark"><AgvMark />AGV here</span>
-        <span v-else-if="agvHeading" class="chip chip-info"><AgvMark tone="moving" />AGV on the way</span>
+        <span v-if="agvAtTank" class="chip chip-dark"><AgvMark />{{ testRun ? 'Simulated AGV here' : 'AGV here' }}</span>
+        <span v-else-if="agvHeading" class="chip chip-info"><AgvMark tone="moving" />{{ testRun ? 'Simulated AGV on the way' : 'AGV on the way' }}</span>
         <span v-if="visits.length" class="chip chip-info">{{ visits.length === 1 ? 'Step' : 'Steps' }} {{ visits.map(visit => visit.number).join(', ') }}</span>
+        <span v-else-if="dryRunStops.length" class="chip chip-info">{{ dryRunStops.length === 1 ? 'Stop' : 'Stops' }} {{ dryRunStops.map(stop => stop.number).join(', ') }}</span>
         <span v-else-if="!showControls" class="chip">Not in recipe</span>
       </div>
     </div>
@@ -163,6 +183,9 @@ function submit() {
       <p v-if="!live" class="tank-alert tank-caution">
         {{ status.plc.quality === 'stale' ? 'PLC readings are stale.' : 'PLC readings are unavailable.' }}
       </p>
+      <ul v-if="!showControls && dryRunStops.length" class="visit-notes">
+        <li v-for="stop in dryRunStops" :key="stop.number">Stop {{ stop.number }} · {{ stop.waitSeconds }} s wait</li>
+      </ul>
 
       <div class="readings">
         <div v-if="hasTemperature">
@@ -170,8 +193,8 @@ function submit() {
           <strong :class="{ 'is-stale': !live }">{{ tank.temperature === null ? '—' : tank.temperature }}<small v-if="tank.temperature !== null"> °C</small></strong>
         </div>
         <div>
-          <span>PLC timer</span>
-          <strong :class="{ 'is-stale': !live }">
+          <span>{{ testRun ? 'Simulated timer' : 'PLC timer' }}</span>
+          <strong :class="{ 'is-stale': !testRun && !live }">
             <template v-if="tank.timer === null">—</template>
             <template v-else-if="tank.timerDone">Complete</template>
             <template v-else>{{ tank.timer }}<small> s</small></template>
@@ -252,12 +275,14 @@ function submit() {
         </dl>
       </section>
       <button
-        v-else-if="manual && !mockVisit"
+        v-else-if="manualControls && !mockVisit"
         type="button"
         class="button secondary full large"
         :disabled="disabled || agvAtTank"
         @click="$emit('command', { action: 'move', tank: tank.id })"
       >{{ agvAtTank ? 'AGV is at this tank' : `Move AGV to tank #${tank.id}` }}</button>
+
+      <slot name="robot" />
 
       <section v-if="showControls && visitTest?.tanks.includes(tank.id)" class="tank-controls" aria-label="Simulated station visit">
         <button type="button" class="button secondary full"
@@ -320,14 +345,14 @@ function submit() {
             <tr v-for="field in primary" :key="field.key" :class="{ 'is-mismatch': mismatch(field) }">
               <th scope="row">{{ field.label }}</th>
               <td>
-                <label v-if="manual && field.editable" class="input-unit">
+                <label v-if="manualControls && field.editable" class="input-unit">
                   <span class="sr-only">{{ field.label }} PLC setting</span>
-                  <input v-model="draft[field.key]" type="number" inputmode="decimal" :min="field.min" :max="field.max" :step="field.step" :disabled="!canEdit" :title="`Allowed ${field.min}–${field.max} ${field.unit}`" required>
+                  <input v-model="draft[field.key]" type="number" inputmode="decimal" :min="inputLimit(field, 'min')" :max="inputLimit(field, 'max')" :step="field.step" :disabled="!canEdit" :title="`Allowed ${field.min}–${field.max} ${field.unit}`" required>
                   <span>{{ field.unit }}</span>
                 </label>
                 <strong v-else>{{ field.value === null ? 'Unavailable' : `${field.value} ${field.unit}` }}</strong>
-                <small v-if="manual && field.editable" class="range">{{ field.min }}–{{ field.max }} {{ field.unit }}</small>
-                <small v-else-if="manual" class="range">Locked in Settings</small>
+                <small v-if="manualControls && field.editable" class="range">{{ field.min }}–{{ field.max }} {{ field.unit }}</small>
+                <small v-else-if="manualControls" class="range">Locked in Settings</small>
               </td>
               <td class="target">
                 <template v-if="recipeTarget(field) !== null">
@@ -350,23 +375,23 @@ function submit() {
           <div class="setting-grid">
             <label v-for="field in additional" :key="field.key">
               <span>{{ field.label }}</span>
-              <span v-if="manual && field.editable" class="input-unit">
-                <input v-model="draft[field.key]" type="number" inputmode="decimal" :min="field.min" :max="field.max" :step="field.step" :disabled="!canEdit" :title="`Allowed ${field.min}–${field.max} ${field.unit}`" required>
+              <span v-if="manualControls && field.editable" class="input-unit">
+                <input v-model="draft[field.key]" type="number" inputmode="decimal" :min="inputLimit(field, 'min')" :max="inputLimit(field, 'max')" :step="field.step" :disabled="!canEdit" :title="`Allowed ${field.min}–${field.max} ${field.unit}`" required>
                 <span>{{ field.unit }}</span>
               </span>
               <strong v-else>{{ field.value === null ? 'Unavailable' : `${field.value} ${field.unit}` }}</strong>
-              <small v-if="manual" class="range">{{ field.editable ? `${field.min}–${field.max} ${field.unit}` : 'Locked in Settings' }}</small>
+              <small v-if="manualControls" class="range">{{ field.editable ? `${field.min}–${field.max} ${field.unit}` : 'Locked in Settings' }}</small>
             </label>
           </div>
         </details>
 
-        <p v-if="manual && live && !status.plc.remote" class="hint">The PLC is in Local. Switch it to Remote to change settings here.</p>
-        <button v-if="manual" class="button primary full large" :disabled="!canEdit || !changed.length" type="submit">
+        <p v-if="manualControls && live && !status.plc.remote" class="hint">The PLC is in Local. Switch it to Remote to change settings here.</p>
+        <button v-if="manualControls" class="button primary full large" :disabled="!canEdit || !changed.length" type="submit">
           Apply settings<span v-if="changed.length && canEdit" class="count"> ({{ changed.length }})</span>
         </button>
       </form>
 
-      <p v-if="!manual && status.simulation && !showControls" class="hint">Open the <a href="/manual" data-nav="manual">Manual</a> page to use manual controls.</p>
+      <p v-if="status.simulation && !showControls && !testRun" class="hint">Open the <a href="/manual" data-nav="manual">Manual</a> page to use manual controls.</p>
       <p v-else-if="!manual && status.simulation" class="hint">Switch the line to Manual to use these tank controls.</p>
     </div>
   </section>

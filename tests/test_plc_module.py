@@ -161,6 +161,8 @@ class PLCModuleTest(unittest.TestCase):
             status = request()
             self.assertEqual(status['recipeTest'], {'recipe': None, 'run': None})
             recipe = status['recipe']
+            other = request({'action': 'save-recipe', 'name': 'Second recipe', 'steps': recipe['steps']})['recipe']
+            request({'action': 'select-recipe', 'id': recipe['id']})
             with self.assertRaises(HTTPError) as stale:
                 request({'action': 'recipe-test', 'operation': 'start', 'recipeId': recipe['id'],
                          'revision': recipe['revision'] + 1, 'agvStart': None})
@@ -177,9 +179,21 @@ class PLCModuleTest(unittest.TestCase):
             self.assertEqual(started['run']['state'], 'idle')
             self.assertFalse(started['simulation'])
             self.assertIsNone(started['agv']['station'])
+            for command in (
+                {'action': 'select-recipe', 'id': other['id']},
+                {'action': 'save-recipe', **recipe, 'name': 'Renamed recipe'},
+                {'action': 'delete-recipe', 'id': recipe['id'], 'revision': recipe['revision']},
+            ):
+                with self.subTest(command=command['action']):
+                    with self.assertRaises(HTTPError) as rejected:
+                        request(command)
+                    with rejected.exception as response:
+                        self.assertEqual(response.code, 400)
+                        self.assertIn('Stop the recipe test', json.load(response)['error'])
 
             stopped = request({'action': 'recipe-test', 'operation': 'stop'})
             self.assertEqual(stopped['recipeTest']['run']['state'], 'stopped')
+            self.assertEqual(request({'action': 'select-recipe', 'id': other['id']})['recipe']['id'], other['id'])
         self.assertEqual(self.writes, [])
 
     def test_projects_live_signals_and_rejects_line_commands(self):
@@ -193,6 +207,8 @@ class PLCModuleTest(unittest.TestCase):
             self.assertEqual(tank1['fields'][0]['value'], 120)
             self.assertTrue(tank1['controls'][0]['active'])
             self.assertEqual(tank1['alarm'], 'Tank #1 low water level')
+            self.assertFalse(tank1['alarmKnown'])
+            self.assertTrue(status['tanks'][14]['alarmKnown'])
             self.assertEqual(tank1['doorSignals'], {'tagTank': 1, 'opened': False, 'closed': True,
                                                     'openCommand': False, 'closeCommand': False})
             self.assertIsNone(status['agv']['station'])

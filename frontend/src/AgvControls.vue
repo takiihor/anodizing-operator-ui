@@ -5,6 +5,7 @@ import type { AgvAction, AgvAuthority, AgvStatus } from './types'
 
 const props = defineProps<{
   request: (path: 'status' | 'command', init: RequestInit) => Promise<AgvStatus>
+  readOnly: boolean
 }>()
 
 const movements = [
@@ -48,12 +49,17 @@ function apply(next: AgvStatus, order: number) {
 }
 
 const motionBlock = computed(() => connectionError.value || link.value?.motionBlock || '')
-const canArm = computed(() => !motionBlock.value && link.value?.motion === 'stopped' && !busy.value && !stopping.value)
-const canMove = computed(() => !motionBlock.value && Boolean(armedHere.value) && !busy.value && !stopping.value)
+const canArm = computed(() => !props.readOnly && !motionBlock.value && link.value?.motion === 'stopped' && !busy.value && !stopping.value)
+const canMove = computed(() => !props.readOnly && !motionBlock.value && Boolean(armedHere.value) && !busy.value && !stopping.value)
 const linkLabel = computed(() => {
   const mode = link.value?.linkMode ?? link.value?.transport
   return mode === 'simulator' ? 'AGV simulator' : mode === 'serial' ? 'Framed serial link' : mode === 'wired' ? 'Wired RS-485 · Status only' : 'AGV controller'
 })
+function queryOutcome(state: string | undefined) {
+  if (state === 'status received') return 'AGV replied to the status query.'
+  if (state === 'no reply') return 'No AGV reply to the status query.'
+}
+
 const outcome = computed(() => {
   const command = watched.value
   const current = link.value
@@ -64,7 +70,10 @@ const outcome = computed(() => {
     if (result.confirmedStopped) return 'Stop confirmed by the AGV.'
     return current.haltPending || stopping.value ? 'Stop requested. Waiting for stopped feedback.' : 'Stop unconfirmed.'
   }
-  if (['no reply', 'not checked'].includes(result.state)) return 'The command outcome is unconfirmed.'
+  if (command.action === 'query_status') {
+    return queryOutcome(result.state) ?? 'Waiting for a fresh AGV report.'
+  }
+  if (['no reply', 'not checked', 'not confirmed'].includes(result.state)) return 'The command outcome is unconfirmed.'
   if (result.state === 'confirmed by status') return 'Command confirmed by AGV status.'
   if (result.acknowledged) return 'Command acknowledged by the AGV.'
   return 'Command sent. Waiting for AGV feedback.'
@@ -91,7 +100,7 @@ async function refresh() {
 async function send(action: AgvAction) {
   const authority = link.value?.authority
   const priority = action === 'stop'
-  if (!authority || stopping.value || (!priority && busy.value)) return
+  if (props.readOnly || !authority || stopping.value || (!priority && busy.value)) return
   const confirmed = action === 'arm' && link.value?.linkMode === 'serial'
   if (confirmed && !window.confirm('Confirm the AGV travel area is clear and the mounted robot is in its approved travel position.')) return
   if (priority) {
@@ -122,7 +131,10 @@ async function send(action: AgvAction) {
     } else if (action === 'disarm') {
       notice.value = 'AGV disarmed.'
     } else if (action === 'query_status') {
-      notice.value = next.fresh ? 'Fresh AGV status received.' : 'Waiting for a fresh AGV report.'
+      const result = next.results.query_status
+      const message = queryOutcome(result?.state)
+      if (!result || message) notice.value = message ?? 'The status query outcome is unavailable.'
+      else watched.value = { action, id: result.id, authority: next.authority }
     } else if (next.results[action]) {
       watched.value = { action, id: next.results[action].id, authority: next.authority }
     } else {
@@ -154,7 +166,7 @@ onUnmounted(() => clearInterval(timer))
           <h1 id="agv-title" class="heading-mark"><AgvMark label />AGV manual controls</h1>
           <p>{{ linkLabel }}</p>
         </div>
-        <button class="button danger large" type="button" :disabled="!link?.canStop || stopping" @click="send('stop')">
+        <button class="button danger large" type="button" :disabled="readOnly || !link?.canStop || stopping" @click="send('stop')">
           <span class="stop-mark" aria-hidden="true"></span>{{ stopping ? 'Requesting Stop…' : 'Stop AGV' }}
         </button>
       </div>
@@ -180,9 +192,9 @@ onUnmounted(() => clearInterval(timer))
       <div class="agv-command-panel">
         <div class="agv-link-actions">
           <a v-if="setupUrl" :href="setupUrl" class="button secondary button-link">Controller setup</a>
-          <button v-if="link?.canConnect" class="button secondary" type="button" :disabled="busy || stopping || !!connectionError" @click="send('connect')">Connect {{ link.linkMode === 'simulator' ? 'simulator' : 'AGV' }}</button>
-          <button v-else-if="link?.linkMode && link.connected" class="button secondary" type="button" :disabled="!link.canDisconnect || busy || stopping || !!connectionError" @click="send('disconnect')">Disconnect</button>
-          <button class="button secondary" type="button" :disabled="!link?.canQuery || busy || stopping" @click="send('query_status')">Query status</button>
+          <button v-if="link?.canConnect" class="button secondary" type="button" :disabled="readOnly || busy || stopping || !!connectionError" @click="send('connect')">Connect {{ link.linkMode === 'simulator' ? 'simulator' : 'AGV' }}</button>
+          <button v-else-if="link?.linkMode && link.connected" class="button secondary" type="button" :disabled="readOnly || !link.canDisconnect || busy || stopping || !!connectionError" @click="send('disconnect')">Disconnect</button>
+          <button class="button secondary" type="button" :disabled="readOnly || !link?.canQuery || busy || stopping" @click="send('query_status')">Query status</button>
           <button v-if="armedHere" class="button secondary" type="button" :disabled="busy || stopping" @click="send('disarm')">Disarm</button>
           <button v-else class="button primary" type="button" :disabled="!canArm" @click="send('arm')">Arm AGV</button>
         </div>

@@ -191,6 +191,15 @@ class OperatorLineTest(unittest.TestCase):
         self.assertFalse(complete['tanks'][4]['controls'][0]['active'])
         self.assertEqual(complete['run']['blockers'], [])
 
+    def test_timer_does_not_round_above_the_configured_seconds_at_start(self):
+        self.now = 0.5
+        self.command('mode', mode='manual')
+        self.command('settings', tank=2, values={'time': 1})
+        tank = self.command('tank-control', tank=2, control='cycle', active=True)['tanks'][1]
+        self.assertEqual(tank['timer'], 1)
+        self.now = 0.6
+        self.assertTrue(self.line.snapshot()['tanks'][1]['timerDone'])
+
     def test_saved_recipes_and_selection_survive_restart_and_reset(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'recipes.json'
@@ -342,6 +351,22 @@ class OperatorLineTest(unittest.TestCase):
         self.assertEqual([recipe['id'] for recipe in status['recipes']], ['line-test'])
         with self.assertRaisesRegex(ValueError, 'at least one'):
             self.command('delete-recipe', id='line-test', revision=1)
+
+    def test_run_checks_current_limits_for_previously_saved_recipes(self):
+        self.command('save-recipe', name='Ultrasonic clean', steps=[
+            {'tank': 1, 'temperature': 56, 'dwell': 120, 'plcTime': 120},
+        ])
+        self.command('simulation', quality='live', lowWater=False)
+        updated = self.command('tank-setup', tank=1, setup={'name': 'Ultrasonic clean', 'fields': {
+            'time': {'editable': True, 'min': 0, 'max': 100},
+            'temperature': {'editable': True, 'min': 60, 'max': 80},
+        }})
+        self.assertEqual(len(updated['run']['blockers']), 2)
+        self.assertIn('outside the allowed range', updated['run']['blockers'][1])
+        with self.assertRaisesRegex(ValueError, 'outside the allowed range'):
+            self.command('start')
+        self.command('tank-setup-default', tank=1)
+        self.assertEqual(self.command('start')['run']['state'], 'running')
 
     def test_tank_setup_renames_hides_and_limits_settings(self):
         with TemporaryDirectory() as directory:
