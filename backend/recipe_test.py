@@ -23,6 +23,8 @@ class RecipeTest:
     def start(self, recipe, body):
         if (body.get('recipeId'), body.get('revision')) != (recipe['id'], recipe['revision']):
             raise ValueError('The selected recipe changed. Review it before testing.')
+        if recipe.get('kind') == 'dry-run':
+            raise ValueError('Start this dry run from a supervised AGV console.')
         start = body.get('agvStart')
         if start is None:
             start = CHARGER

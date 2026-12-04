@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { bodyHeading, CHARGER, CHARGER_NAME, CHARGING_STATION, estimatedProgress, MAX_ESTIMATED_PROGRESS, parkedHeading, simulatedTravelPose } from './agvTravel'
+import { bodyHeading, CHARGER, CHARGER_NAME, CHARGING_STATION, estimatedProgress, MAX_ESTIMATED_PROGRESS, nextDryRunIndex, parkedHeading, selectedDryRun, simulatedTravelPose } from './agvTravel'
 import type { LiveAgvTravel } from './agvTravel'
 import AgvMark from './AgvMark.vue'
 import ChargerMark from './ChargerMark.vue'
@@ -168,6 +168,17 @@ const vehicleStyle = computed(() => {
 })
 
 const live = computed(() => props.connected && props.status.plc.quality === 'live')
+const dryRun = computed(() => {
+  if (!props.showRecipe || props.sequence !== null || !props.connected || props.status.recipe.kind !== 'dry-run') return null
+  const run = selectedDryRun(props.status)
+  return run?.state === 'running' ? run : null
+})
+const dryRunPhase = computed(() => {
+  const run = dryRun.value
+  if (!run) return ''
+  if (run.waitRemainingSeconds !== null) return 'Waiting'
+  return run.job?.state === 'running' || run.job?.state === 'accepted' ? 'En route' : 'Queued'
+})
 
 const stations = computed(() => {
   const { status, connected, showRecipe, sequence } = props
@@ -178,7 +189,12 @@ const stations = computed(() => {
     previous.push(index + 1)
     visits.set(tank, previous)
   })
-  const activeStep = showRecipe && sequence === null && connected && status.run.state === 'running' ? status.run.step : null
+  const dry = dryRun.value
+  const processStep = status.recipe.kind !== 'dry-run' && showRecipe && sequence === null && connected && status.run.state === 'running'
+    ? status.run.step : null
+  const activeStep = dry?.step ?? processStep
+  const nextStep = dry && status.recipe.kind === 'dry-run' ? nextDryRunIndex(status.recipe, dry)
+    : processStep !== null && status.run.nextTank !== null ? processStep + 1 : null
   return status.tanks.map(tank => ({
     ...tank,
     hasTemperature: tank.fields.some(field => field.key === 'temperature'),
@@ -186,7 +202,7 @@ const stations = computed(() => {
     longName: tank.name.split(/\s+/).some(word => word.length >= 10),
     steps: visits.get(tank.id) ?? [],
     current: activeStep !== null && status.recipe.steps[activeStep].tank === tank.id ? activeStep + 1 : null,
-    next: activeStep !== null && status.run.nextTank === tank.id ? activeStep + 2 : null,
+    next: nextStep !== null && status.recipe.steps[nextStep]?.tank === tank.id ? nextStep + 1 : null,
     alarmActive: Boolean(tank.alarm) && live.value,
   }))
 })
@@ -277,8 +293,9 @@ function formatTimer(seconds: number) {
           :aria-label="[
             pick ? `Add tank #${tank.id} ${tank.name} to the recipe` : `Tank #${tank.id} ${tank.name}`,
             tank.steps.length ? `Recipe steps ${tank.steps.join(', ')}` : showRecipe ? 'Not in the recipe' : '',
-            tank.current !== null ? `${status.run.phase === 'travel' ? 'AGV en route' : 'Processing'} step ${tank.current}` : '',
-            tank.next !== null ? `Next step ${tank.next}` : '',
+            tank.current !== null ? dryRun ? `${dryRunPhase}, stop ${tank.current}`
+              : `${status.run.phase === 'travel' ? 'AGV en route' : 'Processing'} step ${tank.current}` : '',
+            tank.next !== null ? `Next ${dryRun ? 'stop' : 'step'} ${tank.next}` : '',
             tank.alarmActive ? `Alarm: ${tank.alarm}` : '',
             tank.id === status.agv.destination ? 'AGV destination' : '',
           ].filter(Boolean).join(', ')"
@@ -293,7 +310,8 @@ function formatTimer(seconds: number) {
           </span>
           <span class="station-name" :class="{ 'is-long': tank.longName }">{{ tank.name }}</span>
           <span v-if="tank.current !== null" class="station-foot foot-current">
-            {{ status.run.phase === 'travel' ? 'En route' : tank.timer !== null && !tank.timerDone ? formatTimer(tank.timer) : 'Processing' }}
+            {{ dryRun ? dryRun.waitRemainingSeconds === null ? dryRunPhase : formatTimer(dryRun.waitRemainingSeconds)
+              : status.run.phase === 'travel' ? 'En route' : tank.timer !== null && !tank.timerDone ? formatTimer(tank.timer) : 'Processing' }}
           </span>
           <span v-else-if="tank.next !== null" class="station-foot foot-next">Next</span>
           <span v-else-if="tank.alarmActive" class="station-foot foot-alarm">Alarm<span class="alarm-flag" aria-hidden="true">!</span></span>

@@ -5,7 +5,10 @@ import AgvMark from './AgvMark.vue'
 import AgvTelemetry from './AgvTelemetry.vue'
 import ChargerMark from './ChargerMark.vue'
 import ChargerPanel from './ChargerPanel.vue'
+import DryRunBar from './DryRunBar.vue'
 import JobGatewayStatusPanel from './JobGatewayStatus.vue'
+import OnsiteArm from './OnsiteArm.vue'
+import ProductionControls from './ProductionControls.vue'
 import RecipesPage from './RecipesPage.vue'
 import RunBar from './RunBar.vue'
 import SettingsPage from './SettingsPage.vue'
@@ -21,6 +24,10 @@ let token = document.querySelector<HTMLMetaElement>('meta[name="module-token"]')
 const readOnlyPreview = !!document.querySelector('meta[name="operator-preview"][content="read-only"]')
 const ipcStopConfigured = !!document.querySelector('meta[name="operator-ipc-stop"][content="enabled"]')
 const showIpcStop = ipcStopConfigured && !readOnlyPreview
+const onsiteArmPort = document.querySelector<HTMLMetaElement>('meta[name="operator-onsite-arm-port"]')?.content
+const onsiteArmUrl = onsiteArmPort ? `http://127.0.0.1:${onsiteArmPort}/manual` : undefined
+const showOnsiteArm = !readOnlyPreview && !!onsiteArmPort && window.location.port === onsiteArmPort
+  && ['localhost', '127.0.0.1'].includes(window.location.hostname)
 const modePeerPort = Number(document.querySelector<HTMLMetaElement>('meta[name="operator-mode-peer-port"]')?.content)
 const snapshot = ref<LineStatus>()
 const selected = ref(1)
@@ -90,6 +97,7 @@ const consoleName = computed(() => {
   if (readOnlyPreview) return 'Preview'
   if (!status.value) return ''
   if (status.value.simulation) return usesIpcAgv.value ? 'PLC simulation' : 'Simulation'
+  if (status.value.production) return 'IPC console'
   return status.value.doorPilot ? 'PLC door pilot' : 'PLC monitor'
 })
 const consoleDetail = computed(() => {
@@ -144,7 +152,8 @@ const tank = computed(() => status.value?.tanks.find(item => item.id === selecte
  * selected recipe; the tank readings and the checks stay live. Nothing here reaches the PLC or the AGV.
  */
 const runView = ref<'live' | 'test'>('live')
-const testing = computed(() => runView.value === 'test' && !!status.value?.recipeTest)
+const dryRecipe = computed(() => status.value?.recipe.kind === 'dry-run' ? status.value.recipe : undefined)
+const testing = computed(() => runView.value === 'test' && !dryRecipe.value && !!status.value?.recipeTest)
 const liveAgvStart = computed(() => status.value?.agv.stationConfirmed ? status.value.agv.station : null)
 const matchingTest = computed(() => {
   const current = status.value
@@ -171,6 +180,7 @@ const testStatus = computed<LineStatus | undefined>(() => {
 const runStatus = computed(() => {
   if (testing.value) return testStatus.value
   const current = status.value
+  if (dryRecipe.value) return current
   if (current?.simulation && current.agvSource && snapshot.value) {
     // The Run page follows the line simulator when the PLC is simulated.
     return { ...current, agv: snapshot.value.agv, agvSource: undefined }
@@ -188,12 +198,13 @@ function runCommand(action: Command) {
   return command(action)
 }
 const active = computed(() => status.value?.run.state === 'running' || snapshot.value?.agv.moving === true
-  || status.value?.mockStationVisit?.busy === true || status.value?.stationVisit?.busy === true)
+  || status.value?.mockStationVisit?.busy === true || status.value?.stationVisit?.busy === true
+  || status.value?.production?.busy === true)
 const controlsDisabled = computed(() => readOnlyPreview || busy.value || !connected.value || active.value)
 const freshData = computed(() => connected.value && status.value?.plc.quality === 'live')
 const alarms = computed(() => status.value?.tanks.filter(item => item.alarm) ?? [])
 const alarmsIncomplete = computed(() => status.value?.tanks.some(item => !item.alarmKnown))
-const pageMode = computed(() => PAGE_MODE[page.value])
+const pageMode = computed(() => page.value === 'run' && dryRecipe.value ? undefined : PAGE_MODE[page.value])
 const modeMismatch = computed(() => status.value?.simulation && !!pageMode.value && status.value.mode !== pageMode.value)
 const age = computed(() => {
   const stamp = status.value?.plc.sampleTime
@@ -233,6 +244,45 @@ async function request<T>(path: string, init: RequestInit, refreshToken = init.m
   return data
 }
 
+function confirmOnsiteArm(jobId: string, operator: string, key: string) {
+  return request('agv/operator-arm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId, operator, key, confirmed: true }),
+    signal: AbortSignal.timeout(16000),
+  })
+}
+
+const stationVisitJob = computed(() => status.value?.stationVisit?.job)
+const pendingArmJob = computed(() => {
+  const job = stationVisitJob.value
+  return !readOnlyPreview && job && (job.state === 'claiming' || job.state === 'waiting_for_arm') ? job : undefined
+})
+const armDialogId = ref<string>()
+const armDialogJob = computed(() => {
+  const job = stationVisitJob.value
+  return job && job.jobId === armDialogId.value ? job : undefined
+})
+watch([() => stationVisitJob.value?.jobId, () => stationVisitJob.value?.state], ([id, state], [previousId]) => {
+  if (id !== previousId) armDialogId.value = pendingArmJob.value?.jobId
+  else if (state && ['submitting', 'checking', 'accepted', 'running', 'done'].includes(state)) {
+    armDialogId.value = undefined
+  }
+})
+
+function dismissArmDialog() {
+  armDialogId.value = undefined
+}
+
+function reopenArmDialog() {
+  armDialogId.value = pendingArmJob.value?.jobId
+}
+
+function stopFromArmDialog() {
+  dismissArmDialog()
+  void stopIpcAgv()
+}
+
 function requestAgv(path: 'status' | 'command', init: RequestInit) {
   return request<AgvStatus>(`agv/${path}`, init)
 }
@@ -244,6 +294,7 @@ function requestJobGateway(signal: AbortSignal) {
 async function stopIpcAgv() {
   if (!showIpcStop || ipcStopState.value === 'sending') return
   clearTimeout(ipcStopTimer)
+  ipcStopId = undefined
   ipcStopState.value = 'sending'
   try {
     const receipt = await request<{ accepted: boolean; stopId: string }>('agv/command', {
@@ -276,7 +327,8 @@ async function refreshIpcAgv() {
     if (!controller.signal.aborted) {
       receiveIpcAgv(response.device)
       ipcAgvError.value = false
-      if (ipcStopState.value === 'waiting' && response.stop?.id === ipcStopId && response.stop?.confirmed === true) {
+      if ((ipcStopState.value === 'waiting' || ipcStopState.value === 'unconfirmed')
+        && response.stop?.id === ipcStopId && response.stop?.confirmed === true) {
         clearTimeout(ipcStopTimer)
         ipcStopState.value = 'confirmed'
       }
@@ -343,11 +395,13 @@ async function command(action: Command): Promise<boolean> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(action),
-      signal: AbortSignal.timeout(action.action === 'plc-door' ? 10000 : 5000),
+      signal: AbortSignal.timeout(action.action === 'plc-door' || action.action === 'production' ? 10000 : 5000),
     })
     let message = NOTICES[action.action]
     if (action.action === 'settings') message = `Settings confirmed for tank #${action.tank}.`
     else if (action.action === 'station-visit') message = `Station visit requested for ${placeName(action.tank)}.`
+    else if (action.action === 'dry-run') message = 'Dry run requested. Follow its status on the Run page.'
+    else if (action.action === 'production') message = 'Request received by the IPC. Follow the operation status.'
     else if (action.action === 'recipe-test') message = action.operation === 'start' ? 'Test run started in simulation.' : 'Test run stopped.'
     else if (action.action === 'move') message = snapshot.value.mockStationVisit
       ? `Mock station visit requested for tank #${action.tank}.` : `Move to ${placeName(action.tank)} requested.`
@@ -359,6 +413,10 @@ async function command(action: Command): Promise<boolean> {
       error.value = 'Door request outcome is unknown. Check the door and PLC feedback before continuing.'
     } else if (action.action === 'station-visit' && (failure instanceof DOMException || failure instanceof TypeError)) {
       error.value = 'Request receipt not received. Check the station visit status before trying again.'
+    } else if (action.action === 'dry-run' && (failure instanceof DOMException || failure instanceof TypeError)) {
+      error.value = 'Dry run receipt not received. Check the run status before trying again.'
+    } else if (action.action === 'production' && (failure instanceof DOMException || failure instanceof TypeError)) {
+      error.value = 'Operator request outcome is unknown. Check the IPC operation status.'
     } else {
       error.value = failure instanceof Error ? failure.message : 'Could not reach the line service.'
     }
@@ -390,7 +448,7 @@ function switchMode(mode: Mode) {
 /** Run and Manual pages put the line in their mode; other pages leave it alone. */
 function go(target: Page) {
   if (!navigate(target)) return
-  const mode = PAGE_MODE[target]
+  const mode = pageMode.value
   if (mode && !controlsDisabled.value) switchMode(mode)
 }
 
@@ -460,14 +518,14 @@ onUnmounted(() => {
 
         <button v-if="showIpcStop" type="button" class="ipc-stop-button"
           :disabled="ipcStopState === 'sending'" @click="stopIpcAgv">
-          <span class="stop-mark" aria-hidden="true"></span>AGV Stop
+          <span class="stop-mark" aria-hidden="true"></span>{{ status?.production?.supported ? 'Line Stop' : 'AGV Stop' }}
         </button>
         <dl v-if="status" class="top-status" aria-label="Line status">
           <div class="status-tile" :class="{ caution: !freshData }">
             <dt>Tank PLC</dt>
             <dd>
               <strong><i class="dot" aria-hidden="true"></i>{{ plcLabel }}</strong>
-              <small>{{ freshData ? 'Readings up to date' : age ? `Last good reading ${age}` : 'Awaiting PLC data' }}</small>
+              <small>{{ status.production ? 'IPC Gateway · ' : '' }}{{ freshData ? 'Readings up to date' : age ? `Last good reading ${age}` : 'Awaiting PLC data' }}</small>
             </dd>
           </div>
           <div class="status-tile" :class="{
@@ -543,6 +601,19 @@ onUnmounted(() => {
     </header>
 
     <div class="page-body">
+      <div v-if="pendingArmJob && !armDialogJob" class="banner banner-caution mode-banner">
+        <span>{{ placeName(pendingArmJob.tank) }} is waiting for Arm.</span>
+        <button type="button" class="button secondary" @click="reopenArmDialog">
+          Open Arm dialog
+        </button>
+      </div>
+      <OnsiteArm v-if="armDialogJob"
+        :key="armDialogJob.jobId" :job="armDialogJob" :destination="placeName(armDialogJob.tank)"
+        :enabled="showOnsiteArm" :onsite-url="onsiteArmUrl"
+        :connected="connected" :confirm-arm="confirmOnsiteArm"
+        :show-stop="showIpcStop" :stop-sending="ipcStopState === 'sending'"
+        @dismiss="dismissArmDialog" @stop="stopFromArmDialog" />
+
       <main v-if="page === 'agv'" class="page agv-page">
         <AgvTelemetry v-if="usesIpcAgv" :device="ipcAgv" :unavailable="ipcAgvError" />
         <JobGatewayStatusPanel
@@ -572,7 +643,20 @@ onUnmounted(() => {
         </p>
 
         <div v-if="page === 'run' && (tank || selected === CHARGER)" class="run-page">
+          <DryRunBar
+            v-if="dryRecipe"
+            class="area-bar"
+            :status="runStatus!"
+            :recipe="dryRecipe"
+            :connected="connected"
+            :disabled="controlsDisabled || testRunning"
+            :stop-disabled="!showIpcStop || ipcStopState === 'sending'"
+            :command="command"
+            @select="id => selected = id"
+            @stop="stopIpcAgv"
+          />
           <RunBar
+            v-else
             class="area-bar"
             :status="runStatus!"
             :connected="connected"
@@ -584,10 +668,15 @@ onUnmounted(() => {
             :test-start="liveAgvStart"
             @select="id => selected = id"
             @view="view => runView = view"
-          />
+          >
+            <template v-if="status.production && !testing" #production>
+              <ProductionControls :status="status" :connected="connected" :disabled="controlsDisabled || testRunning"
+                :stop-disabled="!showIpcStop || ipcStopState === 'sending'" @command="command" @stop="stopIpcAgv" />
+            </template>
+          </RunBar>
           <TrackMap class="area-map" :class="{ 'is-test': testing }" :status="runStatus!" :selected="selected" :connected="connected"
             :live-travel="runStatus?.agvSource ? ipcTracking.travel : null" animate-travel
-            :title="testing ? 'Test run map · Simulation' : status.agvSource && status.simulation ? 'Simulated line map' : 'Line map'"
+            :title="dryRecipe ? 'Dry run map' : testing ? 'Test run map · Simulation' : status.agvSource && status.simulation ? 'Simulated line map' : 'Line map'"
             :hint="testing ? 'Simulated AGV and timers. The live line, PLC and AGV are not affected.' : ''"
             @select="id => selected = id" />
           <ChargerPanel v-if="selected === CHARGER" class="area-side" :status="runStatus!" :connected="connected" :disabled="controlsDisabled"
@@ -618,7 +707,12 @@ onUnmounted(() => {
             :occupied="agvAtCharger" :location-known="chargerLocationKnown(status)"
             :battery="agvBattery" :read-only-preview="readOnlyPreview" show-controls @command="command" />
           <TankPanel v-else-if="tank" class="area-side" :tank="tank" :status="status" :disabled="controlsDisabled" :check-plc="checkPlc" :read-only-preview="readOnlyPreview"
-            show-controls @command="command" />
+            show-controls @command="command">
+            <template v-if="usesIpcAgv" #robot>
+              <ProductionControls :status="status" :tank="tank.id" :connected="connected" :disabled="controlsDisabled"
+                :stop-disabled="!showIpcStop || ipcStopState === 'sending'" @command="command" @stop="stopIpcAgv" />
+            </template>
+          </TankPanel>
         </div>
 
         <RecipesPage

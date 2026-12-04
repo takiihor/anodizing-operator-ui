@@ -9,7 +9,29 @@ The operator uses one screen to see the AGV and tank status, run a recipe in **A
 - **Vue and TypeScript frontend.** Build the Operator page with Vue components for the U-shaped map, tank settings, and recipe progress. Share a typed status snapshot across the components and use TypeScript types for settings and command results. Model stale readings and confirmed AGV arrival explicitly. Keep editable fields configurable per tank so an individual setting can be removed without changing the form logic.
 - **Vite build.** Build the frontend into static files served by a standalone Python service in this repository. The browser polls a JSON status endpoint and sends operator actions to the same service. Node is a build-time dependency. The service can run on the IPC alongside the existing robot tooling. [Existing robot IPC architecture](../ur10e-vision-calibration-full/START_HERE.md#split-between-the-pcs)
 - **Python line control.** Validate commands on the IPC and keep one command owner for Manual and Automatic. The IPC tracks execution and reports command results to the browser.
-- **PLC and AGV adapters.** The IPC reads tank data and verifies setting changes through the supplier PLC API. It maps tank numbers to station IDs and tracks moves through the AGV adapter. Simulated and live adapters expose the same operations to the line control service. [PLC API and validation](../plc-signal-test-ui/docs/architecture.md)
+- **PLC and AGV adapters.** The IPC Executor owns production device communication. In the IPC production profile the Operator UI reads PLC and robot feedback and sends requests through the HTTPS Job Gateway. The supplier PLC monitor and Tank 1 door pilot remain available in their existing commissioning profiles. [PLC API and validation](../plc-signal-test-ui/docs/architecture.md)
+
+### IPC production interface
+
+The Operator UI backend uses the existing TLS certificate and module key configuration. The profile is selected with `ANODIZING_PLC_MODE=ipc-gateway` and `ANODIZING_AGV_MODE=ipc-gateway`. The UI implementation is exercised with an offline gateway fixture. The wired station-visit release still needs the production endpoints below before this profile can run the line.
+
+`GET /v1/status` adds a `production` object with `version: 1`. The existing AGV `device` feedback and `recovery_required` retain their current meaning. The production object contains these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `sampled_at` | Timestamp with a UTC offset. The console accepts feedback within three seconds of its clock. |
+| `revision` | Opaque control revision with 1–128 ASCII letters, digits, underscores or hyphens. It changes on IPC restart, admission, Stop, or any change that invalidates displayed permissions. |
+| `station` | IPC station number for the current Manual actions. The console also checks the mapped tank against fresh parked AGV feedback. |
+| `actions` | Permissions keyed by `locate-pick`, `locate-place`, `pick`, `place`, and `start`. Explicit `null` means the operator can request the action. A string gives the blocking reason. |
+| `robot` | `connected`, `state`, `fault`, `gripper`, `bar`, and `travel_pose`. Use `null` for unavailable readings. |
+| `operation` | Current or latest operation with `request_id`, `job_id`, `type`, `state`, `reason`, and optional `station`, one-based `step`, `total_steps`, `phase`, and `cycle`. Recipe runs include `recipe_id`, `recipe_revision`, and `recipe_name`. States are `awaiting_approval`, `accepted`, `running`, `held`, `complete`, `stopped`, `failed`, and `refused`. |
+| `plc` | `catalog` contains the supplier-compatible `tags` metadata. `sample` contains the offset-aware `timestamp`, `tags_failed`, and tag values. The console uses its existing tank status mapping and keeps the last accepted reading when it goes stale. |
+
+`POST /v1/operator-requests` takes `request_id`, `revision`, `type`, `version: 1`, and `params`. Manual requests send `station` and, for `station_localize`, a `target` of `pick` or `place`. `recipe_run` sends `recipe_id`, `recipe_revision`, and the saved `steps` with their mapped station numbers. The IPC matches the recipe to its approved revision and binds the approved bar or workpiece, station configuration, and on-site authorization before accepting execution. `station_pick` and `station_place` use the fresh localization and physical state confirmed by the executor.
+
+The IPC records the request before returning `accepted: true` with the matching `request_id`. An accepted request can be `awaiting_approval`. The IPC deduplicates a repeated ID with identical content and rejects conflicting content. Checking the revision, reserving control, and recording acceptance must be atomic with respect to station visits and Stop. While an operation is active or held, the IPC publishes its identity and blocks competing operations. The existing `/v1/stop` must invalidate pending approval and fence production actions. The console reports AGV Stop evidence through the existing receipt and displays the robot or run outcome from `production.operation`.
+
+On Katana, confirm the deployed gateway capabilities and station map, check PLC data and disarmed AGV status, and verify the on-site approval path before motion acceptance. Then verify one Manual visit and an independent Locate, Pick, and Place sequence before accepting a production recipe.
 
 ### Implementation order
 

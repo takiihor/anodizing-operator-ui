@@ -34,7 +34,6 @@ const arriving = computed(() => props.connected && (props.status.agv.destination
 
 function requestVisit() {
   if (!canRequestVisit.value) return
-  if (!window.confirm(`Request a supervised visit to ${CHARGER_NAME}? The IPC will wait for an operator to confirm and Arm on site.`)) return
   emit('command', { action: 'station-visit', tank: CHARGER, confirmed: true })
 }
 const dockState = computed(() => props.status.agvSource === 'ipc-gateway' ? 'Docked' : 'Charging')
@@ -107,7 +106,7 @@ const agvPlace = computed(() => {
           <p v-else-if="!liveMapped" class="hint">This console's IPC map does not include the charger.</p>
           <p v-else-if="liveVisit.busy && !chargerJob" class="hint">Wait for the current station visit to finish.</p>
           <p v-else-if="status.agv.moving && !chargerJob" class="hint">Wait for the AGV to stop at a station.</p>
-          <p v-else-if="canRequestVisit" class="hint">An operator on site must approve the move before the AGV starts.</p>
+          <p v-else-if="canRequestVisit" class="hint">Review and Arm in the confirmation dialog.</p>
           <p v-if="chargerJob" class="hint" role="status">
             <strong>{{ visitLabel(chargerJob.state, false) }}</strong>
             <template v-if="chargerJob.message"> · {{ chargerJob.message }}</template>

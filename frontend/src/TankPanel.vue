@@ -24,9 +24,18 @@ const DOOR_SIGNAL_LABELS = {
 }
 
 const fields = computed(() => props.tank.fields)
-const visits = computed(() => props.status.recipe.steps.flatMap((step, index) =>
-  step.tank === props.tank.id ? [{ ...step, number: index + 1 }] : [],
-))
+const visits = computed(() => {
+  const { recipe } = props.status
+  return recipe.kind === 'dry-run' ? [] : recipe.steps.flatMap((step, index) =>
+    step.tank === props.tank.id ? [{ ...step, number: index + 1 }] : [],
+  )
+})
+const dryRunStops = computed(() => {
+  const { recipe } = props.status
+  return recipe.kind === 'dry-run' ? recipe.steps.flatMap((step, index) =>
+    step.tank === props.tank.id ? [{ ...step, number: index + 1 }] : [],
+  ) : []
+})
 const primary = computed(() => fields.value.filter(field => field.key === 'time' || field.key === 'temperature'))
 const additional = computed(() => fields.value.filter(field => field.key === 'current' || field.key === 'swing'))
 const readback = computed(() => fields.value.map(field => `${field.key}:${field.value}`).join(','))
@@ -120,7 +129,6 @@ function controlState(control: TankControl) {
 
 function requestStationVisit() {
   if (!canRequestVisit.value) return
-  if (props.status.stationVisit && !window.confirm(`Request a supervised visit to tank #${props.tank.id}? The IPC will wait for an operator to confirm and Arm on site.`)) return
   emit('command', { action: 'station-visit', tank: props.tank.id, confirmed: true })
 }
 
@@ -165,6 +173,7 @@ function submit() {
         <span v-if="agvAtTank" class="chip chip-dark"><AgvMark />{{ testRun ? 'Simulated AGV here' : 'AGV here' }}</span>
         <span v-else-if="agvHeading" class="chip chip-info"><AgvMark tone="moving" />{{ testRun ? 'Simulated AGV on the way' : 'AGV on the way' }}</span>
         <span v-if="visits.length" class="chip chip-info">{{ visits.length === 1 ? 'Step' : 'Steps' }} {{ visits.map(visit => visit.number).join(', ') }}</span>
+        <span v-else-if="dryRunStops.length" class="chip chip-info">{{ dryRunStops.length === 1 ? 'Stop' : 'Stops' }} {{ dryRunStops.map(stop => stop.number).join(', ') }}</span>
         <span v-else-if="!showControls" class="chip">Not in recipe</span>
       </div>
     </div>
@@ -174,6 +183,9 @@ function submit() {
       <p v-if="!live" class="tank-alert tank-caution">
         {{ status.plc.quality === 'stale' ? 'PLC readings are stale.' : 'PLC readings are unavailable.' }}
       </p>
+      <ul v-if="!showControls && dryRunStops.length" class="visit-notes">
+        <li v-for="stop in dryRunStops" :key="stop.number">Stop {{ stop.number }} · {{ stop.waitSeconds }} s wait</li>
+      </ul>
 
       <div class="readings">
         <div v-if="hasTemperature">
@@ -246,7 +258,7 @@ function submit() {
           {{ mockVisit ? `Mock IPC serves tank #${mockVisit.tanks.join(', #')}.` : 'Station mapping pending.' }}
         </p>
         <p v-else-if="status.agv.moving && !stationVisit.busy" class="hint">Wait for the AGV to stop at a station.</p>
-        <p v-else-if="canRequestVisit && !mockVisit" class="hint">An operator on site must approve the move before the AGV starts.</p>
+        <p v-else-if="canRequestVisit && !mockVisit" class="hint">Review and Arm in the confirmation dialog.</p>
         <p v-if="stationJob" class="hint" role="status">
           <strong>{{ placeName(stationJob.tank) }} · {{ visitLabel(stationJob.state, !!mockVisit) }}</strong>
           <template v-if="stationJob.message"> · {{ stationJob.message }}</template>
@@ -269,6 +281,8 @@ function submit() {
         :disabled="disabled || agvAtTank"
         @click="$emit('command', { action: 'move', tank: tank.id })"
       >{{ agvAtTank ? 'AGV is at this tank' : `Move AGV to tank #${tank.id}` }}</button>
+
+      <slot name="robot" />
 
       <section v-if="showControls && visitTest?.tanks.includes(tank.id)" class="tank-controls" aria-label="Simulated station visit">
         <button type="button" class="button secondary full"

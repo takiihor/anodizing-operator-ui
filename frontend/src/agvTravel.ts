@@ -1,4 +1,4 @@
-import type { GatewayAgvFeedback, LineStatus, MockStationVisit } from './types'
+import type { DryRunRecipe, DryRunStatus, GatewayAgvFeedback, LineStatus, MockStationVisit } from './types'
 
 export interface LiveAgvTravel {
   from: number
@@ -28,6 +28,17 @@ export function placeName(position: number) {
 /** Compact form for the status tile: "charger" or "#7". */
 export function placeShort(position: number) {
   return position === CHARGER ? 'charger' : `#${position}`
+}
+
+export function selectedDryRun(status: LineStatus) {
+  const { recipe, dryRun } = status
+  return dryRun?.recipeId === recipe.id && dryRun.revision === recipe.revision ? dryRun : null
+}
+
+export function nextDryRunIndex(recipe: DryRunRecipe, run: DryRunStatus) {
+  if (run.state !== 'running') return null
+  if (run.step + 1 < recipe.steps.length) return run.step + 1
+  return run.passNumber < recipe.repeatCount ? 0 : null
 }
 
 interface TrackPoint { x: number; y: number }
@@ -122,6 +133,7 @@ export function updateTracking(previous: AgvTracking, feedback: GatewayAgvFeedba
 export function confirmedAgvArrival(previous: LineStatus | undefined, current: LineStatus) {
   if (!previous) return
   for (const key of ['stationVisit', 'mockStationVisit', 'stationVisitTest'] as const) {
+    if (key === 'stationVisit' && current.dryRun) continue
     const job = current[key]?.job
     const before = previous[key]?.job
     if (job?.state === 'done' && (job.jobId !== before?.jobId || before?.state !== 'done')) {

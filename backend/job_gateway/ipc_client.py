@@ -191,6 +191,9 @@ class IPCJobGateway(JobGatewayReads):
     def _get(self, resource):
         return self._request('GET', resource)
 
+    def operator_request(self, body):
+        return self._request('POST', 'operator-requests', body)
+
     def stop(self):
         stop_id = f'stop-{uuid4().hex}'
         self._request('POST', 'stop', {'stop_id': stop_id}, timeout=STOP_TIMEOUT_SECONDS)

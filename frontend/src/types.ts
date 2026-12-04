@@ -148,16 +148,46 @@ export interface RecipeStep {
   plcTime: number
 }
 
+export interface DryRunStop {
+  tank: number
+  waitSeconds: number
+}
+
+export type RecipeKind = 'process' | 'dry-run'
+
 export interface RecipeSummary {
   id: string
   name: string
+  kind?: RecipeKind
 }
 
-export interface Recipe extends RecipeSummary {
+interface SavedRecipe extends RecipeSummary {
   revision: number
   part: string
   date: string
+}
+
+export interface ProcessRecipe extends SavedRecipe {
+  kind?: 'process'
   steps: RecipeStep[]
+}
+
+export interface DryRunRecipe extends SavedRecipe {
+  kind: 'dry-run'
+  repeatCount: number
+  steps: DryRunStop[]
+}
+
+export type Recipe = ProcessRecipe | DryRunRecipe
+
+export interface DryRunStatus {
+  recipeId: string
+  revision: number
+  state: 'running' | 'complete' | 'stopped' | 'refused' | 'failed' | 'unknown'
+  passNumber: number
+  step: number
+  job: MockStationVisit['job']
+  waitRemainingSeconds: number | null
 }
 
 /** A test run of the selected recipe on the live console's private simulator. */
@@ -178,10 +208,31 @@ export interface SimulatedTravel {
   turns: { corner: 'lower' | 'upper'; degrees: 90 | -90 }[]
 }
 
+export type ManualProductionAction = 'locate-pick' | 'locate-place' | 'pick' | 'place'
+export interface ProductionStatus {
+  supported: boolean
+  fresh: boolean
+  busy: boolean
+  revision: string | null
+  station: number | null
+  actions: Record<ManualProductionAction | 'start', string | null>
+  robot: {
+    connected: boolean | null; state: string | null; fault: string | null
+    gripper: string | null; bar: string | null; travelPose: boolean | null
+  } | null
+  operation: {
+    request_id: string | null; job_id: string | null; type: string | null; state: string
+    phase: string | null; cycle: string | null; reason: string | null
+    recipe_id: string | null; recipe_name: string | null; recipe_revision: number | null
+    station: number | null; step: number | null; total_steps: number | null
+  } | null
+}
+
 export interface LineStatus {
   mode: Mode | null
   simulation: boolean
   plc: { quality: Quality; sampleTime: string | null; remote: boolean | null }
+  production?: ProductionStatus
   doorPilot?: { tank: number; revision: string | null; nextAction: DoorPilotAction | null; message: string }
   jobGatewayMode?: 'read' | 'mock' | 'supervised'
   agvSource?: 'ipc-gateway'
@@ -190,6 +241,7 @@ export interface LineStatus {
   manualTravel?: { durationMs: number; remainingMs: number } | null
   simulatedTravel?: SimulatedTravel | null
   stationVisit?: MockStationVisit
+  dryRun?: DryRunStatus | null
   mockStationVisit?: MockStationVisit
   stationVisitTest?: MockStationVisit
   recipeTest?: RecipeTestStatus
@@ -204,6 +256,7 @@ export interface LineStatus {
   tanks: Tank[]
   recipe: Recipe
   recipes: RecipeSummary[]
+  recipeKinds?: RecipeKind[]
   recipeStepLimit: number
 }
 
@@ -217,9 +270,17 @@ export type Command =
   | { action: 'test-station-visit' }
   | { action: 'recipe-test'; operation: 'start'; recipeId: string; revision: number; agvStart: number | null }
   | { action: 'recipe-test'; operation: 'stop' }
+  | { action: 'dry-run'; recipeId: string; revision: number; confirmed: true }
+  | ({ action: 'production'; revision: string; requestId: string } & (
+      { operation: 'start'; recipeId: string; recipeRevision: number }
+      | { operation: ManualProductionAction; tank: number }
+    ))
   | { action: 'simulation'; lowWater: boolean; quality: Quality }
   | { action: 'select-recipe'; id: string }
-  | { action: 'save-recipe'; id: string | null; revision: number | null; name: string; part: string; steps: RecipeStep[] }
+  | ({ action: 'save-recipe'; id: string | null; revision: number | null; name: string; part: string } & (
+      { kind?: 'process'; steps: RecipeStep[] }
+      | { kind: 'dry-run'; repeatCount: number; steps: DryRunStop[] }
+    ))
   | { action: 'delete-recipe'; id: string; revision: number }
   | { action: 'tank-setup'; tank: number; setup: TankSetupBody }
   | { action: 'tank-setup-default'; tank: number }
