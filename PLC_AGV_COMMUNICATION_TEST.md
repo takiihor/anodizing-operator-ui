@@ -450,3 +450,29 @@ Operator PC -> HTTPS 192.168.1.251:18875 (pinned cert + module key) -> IPC gatew
 Operator PC -> SSH 192.168.1.251:22 -> IPC shell
 Operator UI -> supplier PLC API (simulation in this test) -> PLC
 ```
+
+## Communication report captured 2026-12-04
+
+Console: `http://127.0.0.1:18871/` (door-pilot PLC, supervised IPC gateway, merged build `87da56a`).
+Zero PLC writes, zero AGV commands, and no AGV motion were sent; every AGV value was read only.
+
+| Link | Mode | Result | Evidence |
+| --- | --- | --- | --- |
+| Operator PC → supplier PLC API (`192.168.1.12:8000`) | door-pilot | **Pass** | Live samples after the clock correction below: quality `live`, advancing sample times, tank #1 22.6 °C with its low-water alarm, tank #7 22.0 °C, PLC in Local mode. |
+| Operator PC → IPC gateway (`192.168.1.251:18875`) | supervised | **Pass** | Health build `f974d42…`, no owner, disarmed, recovery clear, no active jobs. |
+| IPC → AGV (wired RS-485) | read-only | **Pass** | Fresh feedback (~0.1 s): Station 1, stopped and paused, 66 % battery, no fault; the morning's external Stop confirmed with feedback proof. The console's AGV card shows the same live device (`/api/agv/status`: connected, fresh, Station 1, motion stopped) and the confirmed Stop receipt. |
+| IPC kiosk display (`18874`) | read-only | **Pass** | Cached status serves the current boot, build, `ready` pattern and no faults. |
+| UR10e (`192.168.12.248`) | — | **Blocked** | The IPC has no active interface or route to the robot subnet (`enp3s0` is up but unaddressed; `192.168.12.248` is network-unreachable). The site's robot-subnet cabling and configuration plus a powered controller are required before RTDE can be checked. |
+| Camera (RealSense `213622073560`) | — | **Blocked** | No RealSense or Basler device enumerated on the IPC's USB. Reconnect or power the camera before capture checks. |
+
+Clock correction: the supplier PLC host's clock drifted from the previously measured 73 s to about
+76 s behind the operator PC, outside the monitor's ±3 s freshness window, so every snapshot was being
+rejected as stale. The measured correction `PLC_TIMESTAMP_OFFSET_SECONDS=76` is now recorded in
+`monitor.env`. The durable fix is to synchronize the supplier host's clock and reset the correction to
+zero, as the monitor's instructions require; re-measure before relying on timed PLC feedback.
+
+Console process note: the console that had been running since December 3 wedged its PLC and AGV
+monitors across the IPC power cycle. It was restarted on the merged `main` backend with the profile
+from `monitor.env` loaded literally — shell `source` strips the JSON quotes in
+`ANODIZING_AGV_TANK_STATIONS` and must not be used to load that file. The served frontend `dist`
+still predates the merge and can be rebuilt when Node is available.
